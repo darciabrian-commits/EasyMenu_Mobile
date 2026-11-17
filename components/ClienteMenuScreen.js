@@ -10,9 +10,15 @@ import {
 } from 'react-native';
 
 import { apiService } from '../services/api';
+import {
+  precioValido,
+  productoDisponible
+} from '../services/pedidoUtils';
 
 const normalizarCategoria = (categoria) => {
-  if (!categoria) return 'Otros';
+  if (typeof categoria !== 'string' || !categoria.trim()) {
+    return 'Otros';
+  }
 
   const valor = categoria
     .trim()
@@ -60,12 +66,11 @@ export default function ClienteMenuScreen({
       setError('');
 
       const data = await apiService.getProductos();
+      if (!Array.isArray(data)) {
+        throw new Error('La API devolvió un menú no válido.');
+      }
 
-      const disponibles = data.filter(
-        producto =>
-          producto.disponible === true &&
-          producto.activo === true
-      );
+      const disponibles = data.filter(productoDisponible);
 
       setProductos(disponibles);
     } catch (err) {
@@ -77,24 +82,33 @@ export default function ClienteMenuScreen({
   };
 
   const agregarAlCarrito = (producto) => {
+    if (!productoDisponible(producto)) {
+      return;
+    }
+
     setCarrito(actual => {
-      const existente = actual.find(
+      const carritoActual = Array.isArray(actual) ? actual : [];
+      const existente = carritoActual.find(
         item => item.id === producto.id
       );
 
       if (existente) {
-        return actual.map(item =>
+        return carritoActual.map(item =>
           item.id === producto.id
             ? {
                 ...item,
-                cantidad: item.cantidad + 1
+                cantidad:
+                  Number.isSafeInteger(item.cantidad) &&
+                  item.cantidad > 0
+                    ? item.cantidad + 1
+                    : 1
               }
             : item
         );
       }
 
       return [
-        ...actual,
+        ...carritoActual,
         {
           ...producto,
           cantidad: 1
@@ -104,8 +118,12 @@ export default function ClienteMenuScreen({
   };
 
   const cantidadCarrito = useMemo(() => {
-    return carrito.reduce(
-      (total, item) => total + item.cantidad,
+    return (Array.isArray(carrito) ? carrito : []).reduce(
+      (total, item) =>
+        total +
+        (Number.isSafeInteger(item?.cantidad) && item.cantidad > 0
+          ? item.cantidad
+          : 0),
       0
     );
   }, [carrito]);
@@ -162,7 +180,9 @@ export default function ClienteMenuScreen({
         </View>
 
         <Text style={styles.price}>
-          ${Number(item.precio).toFixed(2)}
+          ${precioValido(item.precio)
+            ? Number(item.precio).toFixed(2)
+            : 'No disponible'}
         </Text>
       </View>
     );

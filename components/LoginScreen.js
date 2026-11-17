@@ -10,9 +10,9 @@ import {
   Image
 } from 'react-native';
 
-import { apiService } from '../services/api';
+import { apiService, ApiError } from '../services/api';
 
-export default function LoginScreen({ onLoginSuccess }) {
+export default function LoginScreen({ onLoginSuccess, onBack }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
@@ -36,10 +36,57 @@ export default function LoginScreen({ onLoginSuccess }) {
       onLoginSuccess(session);
 
     } catch (error) {
-      Alert.alert(
-        'Error',
-        'Credenciales incorrectas o API no disponible'
-      );
+      if (
+        error instanceof ApiError &&
+        error.status === 401
+      ) {
+        Alert.alert(
+          'Inicio de sesión',
+          'El correo o la contraseña son incorrectos.'
+        );
+      } else if (
+        error instanceof ApiError &&
+        error.status === 403
+      ) {
+        Alert.alert(
+          'Acceso denegado',
+          'Esta cuenta no tiene permiso para iniciar sesión.'
+        );
+      } else if (
+        error instanceof ApiError &&
+        error.code === 'INVALID_LOGIN_RESPONSE'
+      ) {
+        Alert.alert(
+          'Error',
+          'La API devolvió una respuesta de inicio de sesión incompleta o inválida.'
+        );
+      } else if (
+        error?.code === 'CONNECTION_ERROR' ||
+        error?.code === 'REQUEST_TIMEOUT' ||
+        error instanceof TypeError
+      ) {
+        Alert.alert(
+          'Error de conexión',
+          'No se pudo conectar con la API. Revisa tu conexión e inténtalo nuevamente.'
+        );
+      } else if (error instanceof SyntaxError) {
+        Alert.alert(
+          'Error',
+          'La API devolvió una respuesta de inicio de sesión inválida.'
+        );
+      } else if (error instanceof ApiError) {
+        Alert.alert(
+          error.status === 429
+            ? 'Demasiadas solicitudes'
+            : 'No se pudo iniciar sesión',
+          error.message
+        );
+      } else {
+        Alert.alert(
+          'Error',
+          'No se pudo iniciar sesión. Inténtalo nuevamente.'
+        );
+      }
     } finally {
       setLoading(false);
     }
@@ -61,6 +108,16 @@ export default function LoginScreen({ onLoginSuccess }) {
       <Text style={styles.subtitle}>
         Inicio de sesión del personal
       </Text>
+
+      <TouchableOpacity
+        style={styles.backButton}
+        onPress={onBack}
+        disabled={loading}
+      >
+        <Text style={styles.backButtonText}>
+          ← Volver al inicio
+        </Text>
+      </TouchableOpacity>
 
       <View style={styles.card}>
 
@@ -146,6 +203,19 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     color: '#777',
     marginBottom: 28
+  },
+
+  backButton: {
+    alignSelf: 'center',
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    marginBottom: 12
+  },
+
+  backButtonText: {
+    color: '#FF7A00',
+    fontSize: 15,
+    fontWeight: 'bold'
   },
 
   card: {

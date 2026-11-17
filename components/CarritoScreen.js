@@ -6,6 +6,10 @@ import {
   FlatList,
   TouchableOpacity
 } from 'react-native';
+import {
+  precioValido,
+  validarCarrito
+} from '../services/pedidoUtils';
 
 export default function CarritoScreen({
   carrito,
@@ -15,7 +19,7 @@ export default function CarritoScreen({
 }) {
   const cambiarCantidad = (id, cambio) => {
     setCarrito(actual =>
-      actual
+      (Array.isArray(actual) ? actual : [])
         .map(item => {
           if (item.id !== id) {
             return item;
@@ -23,7 +27,13 @@ export default function CarritoScreen({
 
           return {
             ...item,
-            cantidad: item.cantidad + cambio
+            cantidad:
+              Number.isSafeInteger(item.cantidad) &&
+              item.cantidad > 0
+                ? item.cantidad + cambio
+                : cambio > 0
+                  ? 1
+                  : 0
           };
         })
         .filter(item => item.cantidad > 0)
@@ -37,63 +47,80 @@ export default function CarritoScreen({
   };
 
   const total = useMemo(() => {
-    return carrito.reduce(
+    return (Array.isArray(carrito) ? carrito : []).reduce(
       (suma, item) =>
-        suma +
-        Number(item.precio) * item.cantidad,
+        suma + (
+          precioValido(item?.precio) &&
+          Number.isSafeInteger(item?.cantidad) &&
+          item.cantidad > 0
+            ? Number(item.precio) * item.cantidad
+            : 0
+        ),
       0
     );
   }, [carrito]);
+  const errorCarrito = validarCarrito(carrito);
+  const carritoActual = Array.isArray(carrito) ? carrito : [];
 
-  const renderItem = ({ item }) => (
-    <View style={styles.card}>
-      <View style={styles.info}>
-        <Text style={styles.nombre}>
-          {item.nombre}
-        </Text>
+  const renderItem = ({ item }) => {
+    if (!item || typeof item !== 'object') {
+      return null;
+    }
 
-        <Text style={styles.precio}>
-          ${Number(item.precio).toFixed(2)} c/u
-        </Text>
-
-        <TouchableOpacity
-          onPress={() => eliminarProducto(item.id)}
-        >
-          <Text style={styles.eliminar}>
-            Eliminar
+    return (
+      <View style={styles.card}>
+        <View style={styles.info}>
+          <Text style={styles.nombre}>
+            {typeof item.nombre === 'string' && item.nombre.trim()
+              ? item.nombre
+              : 'Producto no disponible'}
           </Text>
-        </TouchableOpacity>
+
+          <Text style={styles.precio}>
+            {precioValido(item.precio)
+              ? `$${Number(item.precio).toFixed(2)} c/u`
+              : 'Precio no disponible'}
+          </Text>
+
+          <TouchableOpacity
+            onPress={() => eliminarProducto(item.id)}
+          >
+            <Text style={styles.eliminar}>
+              Eliminar
+            </Text>
+          </TouchableOpacity>
+        </View>
+
+        <View style={styles.cantidadContainer}>
+          <TouchableOpacity
+            style={styles.cantidadBtn}
+            onPress={() =>
+              cambiarCantidad(item.id, -1)
+            }
+          >
+            <Text style={styles.cantidadBtnText}>
+              −
+            </Text>
+          </TouchableOpacity>
+
+          <Text style={styles.cantidad}>
+            {item.cantidad ?? '—'}
+          </Text>
+
+          <TouchableOpacity
+            style={styles.cantidadBtn}
+            onPress={() =>
+              cambiarCantidad(item.id, 1)
+            }
+          >
+            <Text style={styles.cantidadBtnText}>
+              +
+            </Text>
+          </TouchableOpacity>
+        </View>
       </View>
-
-      <View style={styles.cantidadContainer}>
-        <TouchableOpacity
-          style={styles.cantidadBtn}
-          onPress={() =>
-            cambiarCantidad(item.id, -1)
-          }
-        >
-          <Text style={styles.cantidadBtnText}>
-            −
-          </Text>
-        </TouchableOpacity>
-
-        <Text style={styles.cantidad}>
-          {item.cantidad}
-        </Text>
-
-        <TouchableOpacity
-          style={styles.cantidadBtn}
-          onPress={() =>
-            cambiarCantidad(item.id, 1)
-          }
-        >
-          <Text style={styles.cantidadBtnText}>
-            +
-          </Text>
-        </TouchableOpacity>
-      </View>
-    </View>
-  );
+    );
+  };
 
   return (
     <View style={styles.container}>
@@ -118,7 +145,7 @@ export default function CarritoScreen({
         </View>
       </View>
 
-      {carrito.length === 0 ? (
+      {carritoActual.length === 0 ? (
         <View style={styles.emptyContainer}>
           <Text style={styles.emptyIcon}>
             🛒
@@ -135,9 +162,9 @@ export default function CarritoScreen({
       ) : (
         <>
           <FlatList
-            data={carrito}
-            keyExtractor={item =>
-              item.id.toString()
+            data={carritoActual}
+            keyExtractor={(item, index) =>
+              item?.id?.toString?.() || `invalido-${index}`
             }
             renderItem={renderItem}
             showsVerticalScrollIndicator={false}
@@ -147,6 +174,12 @@ export default function CarritoScreen({
           />
 
           <View style={styles.resumen}>
+            {errorCarrito && (
+              <Text style={styles.validationError}>
+                {errorCarrito}
+              </Text>
+            )}
+
             <View style={styles.totalRow}>
               <Text style={styles.totalLabel}>
                 Total
@@ -160,6 +193,7 @@ export default function CarritoScreen({
             <TouchableOpacity
               style={styles.continuarButton}
               onPress={onContinuar}
+              disabled={Boolean(errorCarrito)}
             >
               <Text style={styles.continuarText}>
                 Continuar pedido
@@ -311,6 +345,12 @@ const styles = StyleSheet.create({
     paddingVertical: 15,
     borderRadius: 14,
     alignItems: 'center'
+  },
+
+  validationError: {
+    color: '#c62828',
+    marginBottom: 12,
+    textAlign: 'center'
   },
 
   continuarText: {

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -6,7 +6,8 @@ import {
   StyleSheet,
   Alert,
   ActivityIndicator,
-  ScrollView
+  ScrollView,
+  TextInput
 } from 'react-native';
 
 import BienvenidaScreen from './components/BienvenidaScreen';
@@ -17,8 +18,13 @@ import ClienteMenuScreen from './components/ClienteMenuScreen';
 import CarritoScreen from './components/CarritoScreen';
 import ConfirmarPedidoScreen from './components/ConfirmarPedidoScreen';
 
-import { apiService } from './services/api';
+import { apiService, ApiError } from './services/api';
 import { pedidosStorage } from './services/pedidosStorage';
+import {
+  normalizarCodigoPedido,
+  normalizarHistorialPedidos,
+  normalizarPedidoPublico
+} from './services/pedidoUtils';
 
 export default function App() {
   const [screen, setScreen] = useState('bienvenida');
@@ -27,6 +33,7 @@ export default function App() {
   const [carrito, setCarrito] = useState([]);
 
   const [pedidosCliente, setPedidosCliente] = useState([]);
+  const pedidosClienteRef = useRef([]);
 
   const [pedidoSeleccionado, setPedidoSeleccionado] =
     useState(null);
@@ -37,8 +44,24 @@ export default function App() {
   const [pedidoRecienCreado, setPedidoRecienCreado] =
     useState(false);
 
-  const [storageCargado, setStorageCargado] =
-    useState(false);
+  const [estadoStorage, setEstadoStorage] =
+    useState('cargando');
+  const [intentoPedidoPendiente, setIntentoPedidoPendiente] =
+    useState(null);
+  const [codigoConsulta, setCodigoConsulta] = useState('');
+  const [buscandoCodigo, setBuscandoCodigo] = useState(false);
+  const pedidoConsultaEnCurso = useRef(false);
+
+  useEffect(() => {
+    apiService.setAuthFailureHandler(() => {
+      setSession(null);
+      setScreen('login');
+    });
+
+    return () => {
+      apiService.setAuthFailureHandler(null);
+    };
+  }, []);
 
   // =========================
   // CARGAR PEDIDOS GUARDADOS
@@ -46,39 +69,73 @@ export default function App() {
 
   useEffect(() => {
     const cargarPedidosGuardados = async () => {
+      let historialLeido = false;
       try {
         const guardados =
           await pedidosStorage.obtenerPedidos();
-
-        if (Array.isArray(guardados)) {
-          setPedidosCliente(guardados);
-        }
+        const historial = normalizarHistorialPedidos(guardados);
+        pedidosClienteRef.current = historial;
+        setPedidosCliente(historial);
+        historialLeido = true;
       } catch (error) {
         console.log(
           'Error cargando pedidos guardados:',
           error
         );
-      } finally {
-        setStorageCargado(true);
+        Alert.alert(
+          'No se pudo leer el historial',
+          'No se modificaron los datos guardados. El historial local no estará disponible durante esta sesión.'
+        );
       }
+
+      try {
+        const intento =
+          await pedidosStorage.obtenerIntentoPedidoPendiente();
+        if (intento) {
+          setIntentoPedidoPendiente(intento);
+
+          if (intento.codigoCorto) {
+            const codigo = normalizarCodigoPedido(
+              intento.codigoCorto
+            );
+            if (codigo) {
+              const pedido = {
+                codigoCorto: codigo,
+                estado: 'No disponible',
+                total: null,
+                items: []
+              };
+              setPedidoSeleccionado(pedido);
+              setPedidoRecienCreado(true);
+              setScreen('pedidoConfirmado');
+            }
+          } else {
+            Alert.alert(
+              'Pedido pendiente de verificación',
+              'Se encontró un intento anterior sin resultado confirmado. No vuelvas a enviarlo; consulta con el personal antes de realizar otro pedido.'
+            );
+          }
+        }
+      } catch (error) {
+        console.log(
+          'Error cargando el intento pendiente de pedido:',
+          error
+        );
+        setIntentoPedidoPendiente({
+          estado: 'RESULTADO_DESCONOCIDO',
+          codigoCorto: ''
+        });
+        Alert.alert(
+          'Pedido pendiente de verificación',
+          'No se pudo leer el intento guardado. No vuelvas a enviar el pedido; consulta con el personal antes de intentarlo de nuevo.'
+        );
+      }
+
+      setEstadoStorage(historialLeido ? 'listo' : 'error');
     };
 
     cargarPedidosGuardados();
   }, []);
-
-  // =========================
-  // GUARDAR PEDIDOS
-  // =========================
-
-  useEffect(() => {
-    if (!storageCargado) {
-      return;
-    }
-
-    pedidosStorage.guardarPedidos(
-      pedidosCliente
-    );
-  }, [pedidosCliente, storageCargado]);
 
   // =========================
   // LOGIN
@@ -99,17 +156,105 @@ export default function App() {
   // ACTUALIZAR PEDIDO EN LISTA
   // =========================
 
-  const actualizarPedidoEnLista = (
+  const actualizarPedidoEnLista = async (
     pedidoActualizado
   ) => {
-    setPedidosCliente(actual =>
-      actual.map(pedido =>
-        pedido.codigoCorto ===
-        pedidoActualizado.codigoCorto
-          ? pedidoActualizado
-          : pedido
-      )
+    const pedidoLocal = normalizarPedidoPublico(pedidoActualizado);
+    if (!pedidoLocal?.codigoCorto) {
+      return false;
+    }
+
+    const lista = Array.isArray(pedidosClienteRef.current)
+      ? [...pedidosClienteRef.current]
+      : [];
+    const indice = lista.findIndex(pedido =>
+      normalizarCodigoPedido(pedido.codigoCorto) ===
+      pedidoLocal.codigoCorto
     );
+
+    if (indice >= 0) {
+      lista[indice] = pedidoLocal;
+    } else {
+      lista.push(pedidoLocal);
+    }
+
+    const historial = normalizarHistorialPedidos(lista);
+    pedidosClienteRef.current = historial;
+    setPedidosCliente(historial);
+
+    if (estadoStorage !== 'listo') {
+      Alert.alert(
+        'No se pudo guardar el historial',
+        'El pedido sigue disponible en pantalla, pero no se pudo confirmar la lectura del historial local. No se sobrescribieron los datos existentes.'
+      );
+      return false;
+    }
+
+    try {
+      await pedidosStorage.guardarPedidos(historial);
+      return true;
+    } catch (error) {
+      console.log('Error guardando el historial de pedidos:', error);
+      Alert.alert(
+        'No se pudo guardar el historial',
+        'Conserva el código del pedido para consultarlo; no fue posible guardarlo en el historial local.'
+      );
+      return false;
+    }
+  };
+
+  const iniciarIntentoPedido = async () => {
+    if (estadoStorage !== 'listo') {
+      throw new Error(
+        'No se pudo verificar el almacenamiento local. No se enviará el pedido para evitar perder información.'
+      );
+    }
+    if (intentoPedidoPendiente) {
+      throw new Error(
+        'Hay un pedido anterior pendiente de verificación. Consulta con el personal antes de enviar otro.'
+      );
+    }
+
+    const intento = {
+      estado: 'EN_CURSO',
+      codigoCorto: ''
+    };
+    await pedidosStorage.guardarIntentoPedidoPendiente(intento);
+    setIntentoPedidoPendiente(intento);
+  };
+
+  const actualizarIntentoPedido = async (intento) => {
+    try {
+      await pedidosStorage.guardarIntentoPedidoPendiente(intento);
+      setIntentoPedidoPendiente(intento);
+      return true;
+    } catch (error) {
+      console.log('Error guardando el intento pendiente:', error);
+      setIntentoPedidoPendiente({
+        ...intentoPedidoPendiente,
+        ...intento
+      });
+      Alert.alert(
+        'Pedido pendiente de verificación',
+        'No se pudo guardar el estado del intento. No vuelvas a enviar el pedido; consulta con el personal.'
+      );
+      return false;
+    }
+  };
+
+  const resolverIntentoPedido = async () => {
+    try {
+      await pedidosStorage.limpiarIntentoPedidoPendiente();
+      setIntentoPedidoPendiente(null);
+      return true;
+    } catch (error) {
+      console.log('Error resolviendo el intento pendiente:', error);
+      Alert.alert(
+        'Pedido pendiente de verificación',
+        'No se pudo actualizar el registro local del intento. No envíes otro pedido hasta consultar con el personal.'
+      );
+      return false;
+    }
   };
 
   // =========================
@@ -117,19 +262,51 @@ export default function App() {
   // =========================
 
   const consultarPedido = async (pedido) => {
+    const codigo = normalizarCodigoPedido(pedido?.codigoCorto);
+    if (!codigo) {
+      Alert.alert(
+        'Código no válido',
+        'El código debe tener 6 o 10 caracteres alfanuméricos.'
+      );
+      return pedido;
+    }
+
+    if (pedidoConsultaEnCurso.current) {
+      return pedido;
+    }
+
     try {
+      pedidoConsultaEnCurso.current = true;
       setCargandoPedido(true);
 
-      const actualizado =
+      const respuesta =
         await apiService.getPedidoPorCodigo(
-          pedido.codigoCorto
+          codigo
         );
+      const actualizado = normalizarPedidoPublico(
+        respuesta,
+        codigo
+      );
+      if (!actualizado) {
+        throw new ApiError(
+          'La API devolvió una respuesta de pedido no válida.',
+          null,
+          'INVALID_ORDER_RESPONSE'
+        );
+      }
 
       setPedidoSeleccionado(actualizado);
 
-      actualizarPedidoEnLista(
+      const historialGuardado = await actualizarPedidoEnLista(
         actualizado
       );
+      if (
+        historialGuardado &&
+        intentoPedidoPendiente?.estado === 'ACEPTADO_CON_CODIGO' &&
+        intentoPedidoPendiente.codigoCorto === codigo
+      ) {
+        await resolverIntentoPedido();
+      }
 
       return actualizado;
 
@@ -137,13 +314,19 @@ export default function App() {
       console.log(error);
 
       Alert.alert(
-        'No se pudo actualizar',
-        'No fue posible consultar el estado del pedido.'
+        error?.status === 404
+          ? 'Pedido no encontrado'
+          : error?.status === 429
+            ? 'Demasiadas consultas'
+            : 'No se pudo actualizar',
+        error?.message ||
+          'No fue posible consultar el estado del pedido.'
       );
 
       return pedido;
 
     } finally {
+      pedidoConsultaEnCurso.current = false;
       setCargandoPedido(false);
     }
   };
@@ -177,6 +360,62 @@ export default function App() {
         pedidoSeleccionado
       );
     };
+
+  const buscarPedidoPorCodigo = async () => {
+    const codigo = normalizarCodigoPedido(codigoConsulta);
+    if (!codigo) {
+      Alert.alert(
+        'Código no válido',
+        'Ingresa un código de 6 o 10 caracteres alfanuméricos.'
+      );
+      return;
+    }
+
+    if (pedidoConsultaEnCurso.current) {
+      return;
+    }
+
+    try {
+      pedidoConsultaEnCurso.current = true;
+      setBuscandoCodigo(true);
+
+      const respuesta =
+        await apiService.getPedidoPorCodigo(codigo);
+      const pedido = normalizarPedidoPublico(respuesta, codigo);
+      if (!pedido) {
+        throw new ApiError(
+          'La API devolvió una respuesta de pedido no válida.',
+          null,
+          'INVALID_ORDER_RESPONSE'
+        );
+      }
+
+      setPedidoSeleccionado(pedido);
+      setPedidoRecienCreado(false);
+      const historialGuardado = await actualizarPedidoEnLista(pedido);
+      if (
+        historialGuardado &&
+        intentoPedidoPendiente?.estado === 'ACEPTADO_CON_CODIGO' &&
+        intentoPedidoPendiente.codigoCorto === codigo
+      ) {
+        await resolverIntentoPedido();
+      }
+      setScreen('pedidoConfirmado');
+    } catch (error) {
+      Alert.alert(
+        error?.status === 404
+          ? 'Pedido no encontrado'
+          : error?.status === 429
+            ? 'Demasiadas consultas'
+            : 'No se pudo consultar el pedido',
+        error?.message ||
+          'Verifica el código e inténtalo nuevamente.'
+      );
+    } finally {
+      pedidoConsultaEnCurso.current = false;
+      setBuscandoCodigo(false);
+    }
+  };
 
   // =========================
   // CANCELAR PEDIDO CLIENTE
@@ -212,23 +451,37 @@ export default function App() {
           style: 'destructive',
 
           onPress: async () => {
+            let cancelacionEnviada = false;
+
             try {
               setCargandoPedido(true);
 
               await apiService.cancelarPedidoPorCodigo(
                 pedidoSeleccionado.codigoCorto
               );
+              cancelacionEnviada = true;
 
-              const actualizado =
+              const respuesta =
                 await apiService.getPedidoPorCodigo(
                   pedidoSeleccionado.codigoCorto
                 );
+              const actualizado = normalizarPedidoPublico(
+                respuesta,
+                pedidoSeleccionado.codigoCorto
+              );
+              if (!actualizado) {
+                Alert.alert(
+                  'Cancelación enviada',
+                  'La solicitud se envió, pero no se pudo consultar el estado actualizado. Usa “Actualizar estado” más tarde.'
+                );
+                return;
+              }
 
               setPedidoSeleccionado(
                 actualizado
               );
 
-              actualizarPedidoEnLista(
+              await actualizarPedidoEnLista(
                 actualizado
               );
 
@@ -241,8 +494,17 @@ export default function App() {
               console.log(error);
 
               Alert.alert(
-                'Error',
-                'No se pudo cancelar el pedido.'
+                cancelacionEnviada
+                  ? 'Cancelación enviada'
+                  : error?.status === 404
+                  ? 'Pedido no encontrado'
+                  : error?.status === 429
+                    ? 'Demasiadas consultas'
+                    : 'No se pudo cancelar el pedido',
+                cancelacionEnviada
+                  ? 'La solicitud se envió, pero no se pudo consultar el nuevo estado. Usa “Actualizar estado” más tarde.'
+                  : error?.message ||
+                    'No fue posible cancelar el pedido.'
               );
 
             } finally {
@@ -328,9 +590,16 @@ export default function App() {
           setScreen('clienteMenu')
         }
 
-        onContinuar={() =>
-          setScreen('confirmarPedido')
-        }
+        onContinuar={() => {
+          if (intentoPedidoPendiente) {
+            Alert.alert(
+              'Pedido pendiente de verificación',
+              'Consulta con el personal antes de enviar otro pedido.'
+            );
+            return;
+          }
+          setScreen('confirmarPedido');
+        }}
       />
     );
   }
@@ -343,31 +612,72 @@ export default function App() {
     return (
       <ConfirmarPedidoScreen
         carrito={carrito}
+        pedidoPendienteVerificacion={Boolean(intentoPedidoPendiente)}
+
+        onIniciarPedido={iniciarIntentoPedido}
+
+        onResultadoPedidoDesconocido={(error) =>
+          actualizarIntentoPedido({
+            estado: 'RESULTADO_DESCONOCIDO',
+            codigoCorto: '',
+            error: error?.code || ''
+          })
+        }
+
+        onPedidoRechazado={resolverIntentoPedido}
 
         onBack={() =>
           setScreen('carrito')
         }
 
-        onPedidoCreado={(pedido) => {
-
-          setPedidosCliente(actual => [
-            ...actual,
-            pedido
-          ]);
-
-          setPedidoSeleccionado(
-            pedido
+        onPedidoCreado={async (pedido) => {
+          const pedidoPublico =
+            normalizarPedidoPublico(pedido);
+          const codigoPedido = normalizarCodigoPedido(
+            pedidoPublico?.codigoCorto
           );
+          const pedidoSeguimiento = codigoPedido
+            ? {
+                ...pedidoPublico,
+                codigoCorto: codigoPedido
+              }
+            : pedidoPublico;
 
+          setPedidoSeleccionado(pedidoSeguimiento);
           setPedidoRecienCreado(
             true
           );
-
-          setCarrito([]);
-
           setScreen(
             'pedidoConfirmado'
           );
+
+          if (!codigoPedido) {
+            await actualizarIntentoPedido({
+              estado: 'ACEPTADO_SIN_CODIGO',
+              codigoCorto: ''
+            });
+            Alert.alert(
+              'Pedido enviado',
+              'La API aceptó la solicitud, pero no devolvió un código de seguimiento válido. No vuelvas a enviar el pedido; contacta al personal para confirmar su estado.'
+            );
+            return;
+          }
+
+          await actualizarIntentoPedido({
+            estado: 'ACEPTADO_CON_CODIGO',
+            codigoCorto: codigoPedido
+          });
+          const historialGuardado =
+            await actualizarPedidoEnLista(pedidoSeguimiento);
+          const intentoResuelto = historialGuardado
+            ? await resolverIntentoPedido()
+            : false;
+
+          if (historialGuardado && intentoResuelto) {
+            setCarrito([]);
+          }
+
+          await consultarPedido(pedidoSeguimiento);
         }}
       />
     );
@@ -431,26 +741,56 @@ export default function App() {
           </Text>
 
           <Text style={styles.total}>
-            $
-            {Number(
-              pedidoSeleccionado
-                ?.total || 0
-            ).toFixed(2)}
+            {Number.isFinite(pedidoSeleccionado?.total)
+              ? `$${pedidoSeleccionado.total.toFixed(2)}`
+              : 'No disponible'}
           </Text>
 
         </View>
 
-        <TouchableOpacity
-          style={styles.refreshBtn}
-          onPress={
-            refrescarPedidoSeleccionado
-          }
-          disabled={cargandoPedido}
-        >
-          <Text style={styles.txt}>
-            Actualizar estado
+        <View style={styles.detailCard}>
+          <Text style={styles.detailLabel}>
+            Productos
           </Text>
-        </TouchableOpacity>
+
+          {Array.isArray(pedidoSeleccionado?.items) &&
+          pedidoSeleccionado.items.length > 0 ? (
+            pedidoSeleccionado.items.map((item, index) => (
+              <Text
+                key={`${item.nombre}-${index}`}
+                style={styles.productoPedido}
+              >
+                {item.nombre}
+                {item.cantidad ? ` × ${item.cantidad}` : ''}
+              </Text>
+            ))
+          ) : (
+            <Text style={styles.productoPedido}>
+              La API no devolvió el detalle de productos.
+            </Text>
+          )}
+        </View>
+
+        {pedidoRecienCreado &&
+          !normalizarCodigoPedido(pedidoSeleccionado?.codigoCorto) && (
+            <Text style={styles.pendingOrderMessage}>
+              El servidor aceptó la solicitud, pero no confirmó un código
+              válido. No vuelvas a enviar el pedido; consulta con el personal
+              para verificarlo.
+            </Text>
+          )}
+
+        {normalizarCodigoPedido(pedidoSeleccionado?.codigoCorto) && (
+          <TouchableOpacity
+            style={styles.refreshBtn}
+            onPress={refrescarPedidoSeleccionado}
+            disabled={cargandoPedido}
+          >
+            <Text style={styles.txt}>
+              Actualizar estado
+            </Text>
+          </TouchableOpacity>
+        )}
 
         {pedidoSeleccionado?.estado ===
           'PENDIENTE_PAGO' && (
@@ -527,7 +867,46 @@ export default function App() {
           Mis pedidos
         </Text>
 
-        {pedidosCliente.length === 0 ? (
+        <Text style={styles.lookupLabel}>
+          Consulta un pedido con su código
+        </Text>
+        <View style={styles.lookupRow}>
+          <TextInput
+            style={styles.lookupInput}
+            placeholder="Código de 6 o 10 caracteres"
+            placeholderTextColor="#999"
+            value={codigoConsulta}
+            onChangeText={setCodigoConsulta}
+            autoCapitalize="characters"
+            autoCorrect={false}
+            maxLength={10}
+            editable={!buscandoCodigo}
+          />
+          <TouchableOpacity
+            style={styles.lookupButton}
+            onPress={buscarPedidoPorCodigo}
+            disabled={buscandoCodigo}
+          >
+            {buscandoCodigo ? (
+              <ActivityIndicator color="#fff" />
+            ) : (
+              <Text style={styles.lookupButtonText}>
+                Consultar
+              </Text>
+            )}
+          </TouchableOpacity>
+        </View>
+
+        {estadoStorage === 'cargando' ? (
+          <Text style={styles.role}>
+            Cargando el historial local...
+          </Text>
+        ) : estadoStorage === 'error' ? (
+          <Text style={styles.pendingOrderMessage}>
+            No fue posible leer el historial local. No se mostrarán pedidos
+            guardados para evitar confundir un error con una lista vacía.
+          </Text>
+        ) : pedidosCliente.length === 0 ? (
 
           <Text style={styles.role}>
             Todavía no tienes pedidos.
@@ -536,11 +915,11 @@ export default function App() {
         ) : (
 
           pedidosCliente.map(
-            pedido => (
+            (pedido, index) => (
 
               <TouchableOpacity
                 key={
-                  pedido.codigoCorto
+                  pedido.codigoCorto || `pedido-${index}`
                 }
 
                 style={
@@ -558,7 +937,7 @@ export default function App() {
                   }
                 >
                   Código:{' '}
-                  {pedido.codigoCorto}
+                  {pedido.codigoCorto || 'No disponible'}
                 </Text>
 
                 <Text
@@ -567,7 +946,7 @@ export default function App() {
                   }
                 >
                   Estado:{' '}
-                  {pedido.estado}
+                  {pedido.estado || 'No disponible'}
                 </Text>
 
                 <Text
@@ -575,10 +954,10 @@ export default function App() {
                     styles.orderInfo
                   }
                 >
-                  Total: $
-                  {Number(
-                    pedido.total || 0
-                  ).toFixed(2)}
+                  Total:{' '}
+                  {Number.isFinite(pedido.total)
+                    ? `$${pedido.total.toFixed(2)}`
+                    : 'No disponible'}
                 </Text>
 
                 <Text
@@ -678,7 +1057,7 @@ export default function App() {
       session?.rol ===
       'ADMINISTRADOR'
     ) {
-      return 'Administra productos, pedidos y operaciones de EasyMenu.';
+      return 'Administra productos, pedidos, pagos y operaciones de EasyMenu.';
     }
 
     if (
@@ -859,7 +1238,7 @@ export default function App() {
                   styles.dashboardCardText
                 }
               >
-                Consultar pedidos y revisar sus estados.
+                Consultar pedidos y registrar pagos.
               </Text>
 
             </View>
@@ -1200,10 +1579,25 @@ const styles = StyleSheet.create({
     fontWeight: 'bold'
   },
 
+  pendingOrderMessage: {
+    color: '#8A4B08',
+    backgroundColor: '#FFF0D9',
+    borderRadius: 12,
+    padding: 14,
+    marginTop: 12,
+    textAlign: 'center'
+  },
+
   total: {
     color: '#222',
     fontSize: 22,
     fontWeight: 'bold'
+  },
+
+  productoPedido: {
+    color: '#444',
+    fontSize: 15,
+    marginTop: 6
   },
 
   loadingBox: {
@@ -1224,6 +1618,42 @@ const styles = StyleSheet.create({
     padding: 16,
     marginBottom: 12,
     elevation: 2
+  },
+
+  lookupLabel: {
+    color: '#555',
+    fontWeight: '600',
+    marginBottom: 8
+  },
+
+  lookupRow: {
+    flexDirection: 'row',
+    marginBottom: 20
+  },
+
+  lookupInput: {
+    flex: 1,
+    minWidth: 0,
+    backgroundColor: '#fff',
+    borderRadius: 12,
+    paddingHorizontal: 13,
+    paddingVertical: 12,
+    marginRight: 8,
+    color: '#222'
+  },
+
+  lookupButton: {
+    backgroundColor: '#FF7A00',
+    minWidth: 92,
+    paddingHorizontal: 12,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center'
+  },
+
+  lookupButtonText: {
+    color: '#fff',
+    fontWeight: 'bold'
   },
 
   orderCode: {

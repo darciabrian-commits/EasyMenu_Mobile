@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -11,25 +11,57 @@ import {
 } from 'react-native';
 
 import { apiService } from '../services/api';
+import {
+  adquirirBloqueo,
+  crearItemsPedido,
+  precioValido,
+  validarCarrito
+} from '../services/pedidoUtils';
 
 export default function ConfirmarPedidoScreen({
   carrito,
   onBack,
-  onPedidoCreado
+  onPedidoCreado,
+  onIniciarPedido,
+  onResultadoPedidoDesconocido,
+  onPedidoRechazado,
+  pedidoPendienteVerificacion = false
 }) {
   const [clienteOMesa, setClienteOMesa] = useState('');
   const [enviando, setEnviando] = useState(false);
+  const [resultadoIndeterminado, setResultadoIndeterminado] =
+    useState(false);
+  const pedidoEnCurso = useRef(false);
+  const carritoActual = Array.isArray(carrito) ? carrito : [];
 
   const total = useMemo(() => {
-    return carrito.reduce(
+    return carritoActual.reduce(
       (suma, item) =>
-        suma +
-        Number(item.precio) * item.cantidad,
+        suma + (
+          precioValido(item?.precio) &&
+          Number.isSafeInteger(item?.cantidad) &&
+          item.cantidad > 0
+            ? Number(item.precio) * item.cantidad
+            : 0
+        ),
       0
     );
-  }, [carrito]);
+  }, [carritoActual]);
+  const errorCarrito = validarCarrito(carrito);
 
   const confirmarPedido = async () => {
+    if (pedidoEnCurso.current) {
+      return;
+    }
+
+    if (pedidoPendienteVerificacion || resultadoIndeterminado) {
+      Alert.alert(
+        'Pedido pendiente de verificación',
+        'No vuelvas a enviar el pedido. Consulta con el personal antes de intentarlo de nuevo.'
+      );
+      return;
+    }
+
     if (!clienteOMesa.trim()) {
       Alert.alert(
         'Dato requerido',
@@ -38,39 +70,91 @@ export default function ConfirmarPedidoScreen({
       return;
     }
 
-    if (carrito.length === 0) {
+    if (errorCarrito) {
       Alert.alert(
-        'Carrito vacío',
-        'Debes agregar al menos un producto.'
+        'Revisa tu pedido',
+        errorCarrito
       );
       return;
     }
 
-    const pedido = {
-      clienteOMesa: clienteOMesa.trim(),
-
-      items: carrito.map(item => ({
-        productoId: item.id,
-        cantidad: item.cantidad,
-        notas: item.notas || ''
-      }))
-    };
-
+    let pedido;
     try {
-      setEnviando(true);
+      pedido = {
+        clienteOMesa: clienteOMesa.trim(),
+        items: crearItemsPedido(carrito)
+      };
+    } catch (error) {
+      Alert.alert('Revisa tu pedido', error.message);
+      return;
+    }
 
-      const respuesta =
-        await apiService.createPedido(pedido);
+    if (!adquirirBloqueo(pedidoEnCurso)) {
+      return;
+    }
 
-      onPedidoCreado(respuesta);
+    setEnviando(true);
+    let intentoIniciado = false;
+    let solicitudEnviada = false;
+    try {
+      await onIniciarPedido?.();
+      intentoIniciado = true;
+      const solicitudPedido = apiService.createPedido(pedido);
+      solicitudEnviada = true;
+      const respuesta = await solicitudPedido;
+
+      await onPedidoCreado(respuesta);
     } catch (error) {
       console.log(error);
 
-      Alert.alert(
-        'Error',
-        'No se pudo crear el pedido. Intenta nuevamente.'
-      );
+      if (!solicitudEnviada) {
+        if (intentoIniciado) {
+          await onPedidoRechazado?.();
+        }
+        Alert.alert(
+          'No se envió el pedido',
+          error?.message ||
+            'No fue posible preparar un registro seguro del intento.'
+        );
+      } else if (
+        Number.isInteger(error?.status) &&
+        error.status >= 400 &&
+        error.status < 500 &&
+        error.status !== 409
+      ) {
+        const intentoResuelto =
+          await onPedidoRechazado?.();
+        if (intentoResuelto === false) {
+          setResultadoIndeterminado(true);
+          Alert.alert(
+            'Pedido rechazado, verificación local pendiente',
+            'El servidor rechazó esta solicitud, pero no se pudo actualizar el registro local. Consulta con el personal antes de enviar otro pedido.'
+          );
+        } else {
+          Alert.alert(
+            error.status === 400
+              ? 'Pedido rechazado'
+              : error.status === 401
+                ? 'Sesión no válida'
+                : error.status === 403
+                  ? 'Operación no permitida'
+                  : error.status === 429
+                    ? 'Demasiadas solicitudes'
+                    : 'Pedido rechazado',
+            error?.message ||
+              'El servidor rechazó la solicitud. Revisa la información antes de intentarlo de nuevo.'
+          );
+        }
+      } else {
+        setResultadoIndeterminado(true);
+        await onResultadoPedidoDesconocido?.(error);
+        Alert.alert(
+          'Resultado pendiente de verificación',
+          'No es posible confirmar si el servidor procesó el pedido. No lo envíes de nuevo; consulta con el personal antes de realizar otro intento.'
+        );
+      }
     } finally {
+      pedidoEnCurso.current = false;
       setEnviando(false);
     }
   };
@@ -79,20 +163,22 @@ export default function ConfirmarPedidoScreen({
     <View style={styles.item}>
       <View style={styles.itemInfo}>
         <Text style={styles.itemName}>
-          {item.nombre}
+          {typeof item?.nombre === 'string' && item.nombre.trim()
+            ? item.nombre
+            : 'Producto no disponible'}
         </Text>
 
         <Text style={styles.itemQuantity}>
-          Cantidad: {item.cantidad}
+          Cantidad: {item?.cantidad ?? '—'}
         </Text>
       </View>
 
       <Text style={styles.itemSubtotal}>
-        $
-        {(
-          Number(item.precio) *
-          item.cantidad
-        ).toFixed(2)}
+        {precioValido(item?.precio) &&
+        Number.isSafeInteger(item?.cantidad) &&
+        item.cantidad > 0
+          ? `$${(Number(item.precio) * item.cantidad).toFixed(2)}`
+          : '—'}
       </Text>
     </View>
   );
@@ -138,10 +224,23 @@ export default function ConfirmarPedidoScreen({
         Resumen del pedido
       </Text>
 
+      {errorCarrito && (
+        <Text style={styles.validationError}>
+          {errorCarrito}
+        </Text>
+      )}
+
+      {(resultadoIndeterminado || pedidoPendienteVerificacion) && (
+        <Text style={styles.pendingMessage}>
+          Este pedido requiere verificación. No vuelvas a enviarlo;
+          consulta con el personal.
+        </Text>
+      )}
+
       <FlatList
-        data={carrito}
-        keyExtractor={item =>
-          item.id.toString()
+        data={carritoActual}
+        keyExtractor={(item, index) =>
+          item?.id?.toString?.() || `invalido-${index}`
         }
         renderItem={renderItem}
         showsVerticalScrollIndicator={false}
@@ -165,10 +264,19 @@ export default function ConfirmarPedidoScreen({
           style={[
             styles.confirmButton,
             enviando &&
+              styles.confirmButtonDisabled,
+            Boolean(errorCarrito) &&
+              styles.confirmButtonDisabled,
+            (resultadoIndeterminado || pedidoPendienteVerificacion) &&
               styles.confirmButtonDisabled
           ]}
           onPress={confirmarPedido}
-          disabled={enviando}
+          disabled={
+            enviando ||
+            Boolean(errorCarrito) ||
+            resultadoIndeterminado ||
+            pedidoPendienteVerificacion
+          }
         >
           {enviando ? (
             <ActivityIndicator
@@ -249,6 +357,21 @@ const styles = StyleSheet.create({
     fontWeight: 'bold',
     color: '#222',
     marginBottom: 12
+  },
+
+  validationError: {
+    color: '#c62828',
+    marginBottom: 10,
+    textAlign: 'center'
+  },
+
+  pendingMessage: {
+    color: '#9A4D00',
+    backgroundColor: '#FFF0D9',
+    borderRadius: 10,
+    padding: 12,
+    marginBottom: 12,
+    textAlign: 'center'
   },
 
   lista: {

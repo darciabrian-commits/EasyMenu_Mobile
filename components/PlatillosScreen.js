@@ -11,6 +11,7 @@ import {
 } from 'react-native';
 
 import { apiService } from '../services/api';
+import { precioValido } from '../services/pedidoUtils';
 
 const CATEGORIAS = ['PLATILLO', 'BEBIDA', 'POSTRE'];
 
@@ -27,11 +28,14 @@ export default function PlatillosScreen({ onBack }) {
   const cargarProductos = async () => {
     try {
       const data = await apiService.getProductos();
+      if (!Array.isArray(data)) {
+        throw new Error('La API devolvió una lista de productos no válida.');
+      }
 
       setProductos(
-        Array.isArray(data)
-          ? data
-          : []
+        data.filter(
+          item => item && typeof item === 'object' && !Array.isArray(item)
+        )
       );
 
     } catch (error) {
@@ -60,13 +64,13 @@ export default function PlatillosScreen({ onBack }) {
   };
 
   const handleGuardar = async () => {
-    const precioNumero = Number(precio);
+    const precioNumero = Number(precio.trim().replace(',', '.'));
 
     if (
       !nombre.trim() ||
       !descripcion.trim() ||
       !precio ||
-      precioNumero <= 0
+      !precioValido(precioNumero)
     ) {
       return Alert.alert(
         'Atención',
@@ -122,6 +126,16 @@ export default function PlatillosScreen({ onBack }) {
   };
 
   const handleEditar = (item) => {
+    if (
+      !item ||
+      typeof item !== 'object' ||
+      item.id === null ||
+      item.id === undefined ||
+      item.id === ''
+    ) {
+      return;
+    }
+
     setNombre(item.nombre || '');
     setDescripcion(item.descripcion || '');
     setPrecio(
@@ -284,7 +298,7 @@ export default function PlatillosScreen({ onBack }) {
       <FlatList
         data={productos}
         keyExtractor={(item) =>
-          item.id.toString()
+          item.id?.toString?.() || 'producto-sin-id'
         }
         ListEmptyComponent={
           <Text style={styles.emptyText}>
@@ -296,22 +310,29 @@ export default function PlatillosScreen({ onBack }) {
 
             <View style={styles.itemInfo}>
               <Text style={styles.itemName}>
-                {item.nombre}
+                {typeof item.nombre === 'string' && item.nombre.trim()
+                  ? item.nombre
+                  : 'Producto sin nombre'}
               </Text>
 
               <Text
                 style={styles.itemDescription}
               >
-                {item.descripcion ||
-                  'Sin descripción'}
+                {typeof item.descripcion === 'string' &&
+                item.descripcion.trim()
+                  ? item.descripcion
+                  : 'Sin descripción'}
               </Text>
 
               <Text style={styles.itemMeta}>
-                {item.categoria}
+                {typeof item.categoria === 'string' &&
+                item.categoria.trim()
+                  ? item.categoria
+                  : 'Sin categoría'}
                 {' · $'}
-                {Number(
-                  item.precio
-                ).toFixed(2)}
+                {precioValido(item.precio)
+                  ? Number(item.precio).toFixed(2)
+                  : 'Precio no válido'}
               </Text>
             </View>
 
@@ -319,6 +340,11 @@ export default function PlatillosScreen({ onBack }) {
 
               <TouchableOpacity
                 style={styles.editBtn}
+                disabled={
+                  item.id === null ||
+                  item.id === undefined ||
+                  item.id === ''
+                }
                 onPress={() =>
                   handleEditar(item)
                 }
@@ -332,6 +358,11 @@ export default function PlatillosScreen({ onBack }) {
 
               <TouchableOpacity
                 style={styles.deleteBtn}
+                disabled={
+                  item.id === null ||
+                  item.id === undefined ||
+                  item.id === ''
+                }
                 onPress={() =>
                   handleBaja(item.id)
                 }

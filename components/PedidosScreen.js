@@ -1,4 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, {
+  useEffect,
+  useRef,
+  useState
+} from 'react';
 
 import {
   View,
@@ -9,10 +13,20 @@ import {
   StyleSheet,
   Alert,
   ActivityIndicator,
-  RefreshControl
+  RefreshControl,
+  Modal
 } from 'react-native';
 
-import { apiService } from '../services/api';
+import {
+  apiService,
+  ApiError,
+  METODOS_PAGO,
+  puedeCobrar,
+  ROLES,
+  validarMontoRecibido
+} from '../services/api';
+import { pedidosStorage } from '../services/pedidosStorage';
+import { adquirirBloqueo } from '../services/pedidoUtils';
 
 export default function PedidosScreen({
   onBack,
@@ -27,6 +41,158 @@ export default function PedidosScreen({
   const [codigo, setCodigo] = useState('');
   const [pedidoBuscado, setPedidoBuscado] = useState(null);
   const [buscando, setBuscando] = useState(false);
+  const [pedidoParaCobrar, setPedidoParaCobrar] =
+    useState(null);
+  const [metodoPago, setMetodoPago] =
+    useState('EFECTIVO');
+  const [montoRecibido, setMontoRecibido] =
+    useState('');
+  const [cobrando, setCobrando] = useState(false);
+  const cobroEnCurso = useRef(false);
+  const [pagosPendientesVerificacion, setPagosPendientesVerificacion] =
+    useState([]);
+  const pagosPendientesRef = useRef(new Set());
+  const [estadoPagosPendientes, setEstadoPagosPendientes] =
+    useState('cargando');
+
+  const reconciliarPagosPendientes = async (
+    lista,
+    mostrarConfirmacion = true
+  ) => {
+    for (const pedidoId of [...pagosPendientesRef.current]) {
+      const pedido = lista.find(
+        item => Number(item.id) === pedidoId
+      );
+      if (!pedido || pedido.estado === 'PENDIENTE_PAGO') {
+        continue;
+      }
+
+      try {
+        await pedidosStorage.limpiarPagoPendienteVerificacion(
+          pedidoId
+        );
+        pagosPendientesRef.current.delete(pedidoId);
+        setPagosPendientesVerificacion(
+          [...pagosPendientesRef.current]
+        );
+        if (mostrarConfirmacion) {
+          Alert.alert(
+            pedido.estado === 'RECIBIDO'
+              ? 'Pago confirmado'
+              : 'Estado confirmado',
+            pedido.estado === 'RECIBIDO'
+              ? `El servidor confirma que el pedido #${pedidoId} fue recibido.`
+              : `El servidor confirma el estado ${formatearEstado(pedido.estado)} del pedido #${pedidoId}.`
+          );
+        }
+      } catch (error) {
+        console.log('Error actualizando pago pendiente:', error);
+        Alert.alert(
+          'Verificación local pendiente',
+          `El servidor muestra ${formatearEstado(pedido.estado)}, pero no se pudo actualizar el registro local. No intentes otro cobro.`
+        );
+      }
+    }
+  };
+
+  const guardarPagoPendiente = async (
+    pedidoId,
+    bloquearSiFalla = true
+  ) => {
+    try {
+      await pedidosStorage.guardarPagoPendienteVerificacion(
+        pedidoId
+      );
+      pagosPendientesRef.current.add(pedidoId);
+      setPagosPendientesVerificacion(
+        [...pagosPendientesRef.current]
+      );
+      return true;
+    } catch (error) {
+      console.log('Error guardando pago pendiente:', error);
+      if (bloquearSiFalla) {
+        pagosPendientesRef.current.add(pedidoId);
+        setPagosPendientesVerificacion(
+          [...pagosPendientesRef.current]
+        );
+      }
+      Alert.alert(
+        bloquearSiFalla
+          ? 'Pago pendiente de verificación'
+          : 'No se envió el cobro',
+        bloquearSiFalla
+          ? 'No se pudo guardar localmente el intento. No vuelvas a cobrarlo; verifica el estado con el personal.'
+          : 'No se pudo proteger localmente el intento. No se envió la solicitud de cobro.'
+      );
+      return false;
+    }
+  };
+
+  const resolverPagoRechazado = async (pedidoId) => {
+    try {
+      await pedidosStorage.limpiarPagoPendienteVerificacion(
+        pedidoId
+      );
+      pagosPendientesRef.current.delete(pedidoId);
+      setPagosPendientesVerificacion(
+        [...pagosPendientesRef.current]
+      );
+      return true;
+    } catch (error) {
+      console.log('Error quitando pago rechazado:', error);
+      Alert.alert(
+        'Verificación local pendiente',
+        'El servidor rechazó el cobro, pero no se pudo actualizar el registro local. No intentes otro cobro hasta verificarlo.'
+      );
+      return false;
+    }
+  };
+
+  const verificarPagoPendiente = async (pedidoId) => {
+    try {
+      const data = await apiService.getPedidos();
+      if (!Array.isArray(data)) {
+        throw new Error(
+          'La API devolvió una lista de pedidos no válida.'
+        );
+      }
+
+      const lista = data.filter(
+        pedido =>
+          pedido &&
+          typeof pedido === 'object' &&
+          !Array.isArray(pedido)
+      );
+      setPedidos(lista);
+      await reconciliarPagosPendientes(lista);
+
+      const actualizado = lista.find(
+        pedido => Number(pedido.id) === pedidoId
+      );
+      if (
+        actualizado &&
+        actualizado.estado === 'PENDIENTE_PAGO' &&
+        pagosPendientesRef.current.has(pedidoId)
+      ) {
+        Alert.alert(
+          'Cobro aún no confirmado',
+          'El pedido sigue pendiente según el servidor, pero el resultado del intento anterior continúa sin determinar. Consulta con el personal antes de intentar otro cobro.'
+        );
+      } else if (!actualizado) {
+        Alert.alert(
+          'No se pudo verificar el cobro',
+          'El pedido no aparece en la lista autenticada. Consulta con el personal antes de intentar otro cobro.'
+        );
+      }
+    } catch (error) {
+      console.log('Error verificando pago pendiente:', error);
+      Alert.alert(
+        'No se pudo verificar el cobro',
+        error?.message ||
+          'Consulta con el personal antes de intentar otro cobro.'
+      );
+    }
+  };
 
   // =============================
   // CARGAR PEDIDOS
@@ -47,7 +213,12 @@ export default function PedidosScreen({
 
       const lista =
         Array.isArray(data)
-          ? data
+          ? data.filter(
+              pedido =>
+                pedido &&
+                typeof pedido === 'object' &&
+                !Array.isArray(pedido)
+            )
           : [];
 
       // Ordenar de más antiguo a más nuevo.
@@ -67,8 +238,11 @@ export default function PedidosScreen({
       });
 
       setPedidos(lista);
+      await reconciliarPagosPendientes(lista);
 
     } catch (error) {
+      const status =
+        error instanceof ApiError ? error.status : null;
 
       console.log(
         'Error cargando pedidos:',
@@ -76,8 +250,16 @@ export default function PedidosScreen({
       );
 
       Alert.alert(
-        'Error',
-        'No se pudieron cargar los pedidos.'
+        status === 401
+          ? 'Sesión expirada'
+          : status === 403
+            ? 'Acceso denegado'
+            : 'Error',
+        status === 401
+          ? 'Inicia sesión nuevamente para consultar los pedidos.'
+          : status === 403
+            ? 'Tu cuenta no tiene permiso para consultar pedidos.'
+            : 'No se pudieron cargar los pedidos.'
       );
 
     } finally {
@@ -89,10 +271,40 @@ export default function PedidosScreen({
   };
 
   useEffect(() => {
+    if (ROLES.includes(rol)) {
+      cargarPedidos();
+    }
+  }, [rol]);
 
-    cargarPedidos();
+  useEffect(() => {
+    const cargarPagosPendientes = async () => {
+      if (!puedeCobrar(rol)) {
+        setEstadoPagosPendientes('listo');
+        return;
+      }
 
-  }, []);
+      try {
+        const ids =
+          await pedidosStorage.obtenerPagosPendientesVerificacion();
+        pagosPendientesRef.current = new Set(ids);
+        setPagosPendientesVerificacion(ids);
+        setEstadoPagosPendientes('listo');
+
+        if (ids.length > 0) {
+          await cargarPedidos(false);
+        }
+      } catch (error) {
+        console.log('Error leyendo pagos pendientes:', error);
+        setEstadoPagosPendientes('error');
+        Alert.alert(
+          'No se pudo leer la verificación de pagos',
+          'No intentes registrar otro cobro hasta que el estado de los pagos pendientes pueda verificarse.'
+        );
+      }
+    };
+
+    cargarPagosPendientes();
+  }, [rol]);
 
   // =============================
   // ACTUALIZAR
@@ -114,6 +326,19 @@ export default function PedidosScreen({
     pedido,
     nuevoEstado
   ) => {
+    if (
+      !pedido ||
+      pedido.id === null ||
+      pedido.id === undefined ||
+      !Number.isSafeInteger(Number(pedido.id)) ||
+      Number(pedido.id) <= 0
+    ) {
+      Alert.alert(
+        'No se puede actualizar',
+        'El pedido no contiene un identificador válido.'
+      );
+      return;
+    }
 
     Alert.alert(
       'Confirmar',
@@ -218,15 +443,39 @@ export default function PedidosScreen({
       setBuscando(true);
       setPedidoBuscado(null);
 
-      const pedido =
-        await apiService
-          .getPedidoPorCodigo(
-            codigoLimpio
-          );
+      await apiService.getPedidoPorCodigo(
+        codigoLimpio
+      );
 
-      setPedidoBuscado(pedido);
+      const pedidosAutenticados =
+        await apiService.getPedidos();
+      const lista = Array.isArray(pedidosAutenticados)
+        ? pedidosAutenticados.filter(
+            pedido =>
+              pedido &&
+              typeof pedido === 'object' &&
+              !Array.isArray(pedido)
+          )
+        : [];
+      const pedidoAutenticado = lista.find(
+        pedido =>
+          typeof pedido.codigoCorto === 'string' &&
+          pedido.codigoCorto.trim().toUpperCase() === codigoLimpio
+      );
+
+      setPedidos(lista);
+
+      if (!pedidoAutenticado) {
+        throw new Error(
+          'El pedido no aparece en la lista autenticada del personal.'
+        );
+      }
+
+      setPedidoBuscado(pedidoAutenticado);
 
     } catch (error) {
+      const status =
+        error instanceof ApiError ? error.status : null;
 
       console.log(
         'Error buscando pedido:',
@@ -234,8 +483,17 @@ export default function PedidosScreen({
       );
 
       Alert.alert(
-        'Pedido no encontrado',
-        'Verifica el código e intenta nuevamente.'
+        status === 401
+          ? 'Sesión expirada'
+          : status === 403
+            ? 'Acceso denegado'
+            : 'No se pudo buscar el pedido',
+        status === 401
+          ? 'Inicia sesión nuevamente para consultar pedidos.'
+          : status === 403
+            ? 'Tu cuenta no tiene permiso para consultar pedidos del personal.'
+            : error.message ||
+              'Verifica el código e intenta nuevamente.'
       );
 
     } finally {
@@ -245,11 +503,220 @@ export default function PedidosScreen({
     }
   };
 
+  const abrirFormularioCobro = (pedido) => {
+    if (!puedeCobrar(rol)) {
+      Alert.alert(
+        'Acceso denegado',
+        'Solo administración y caja pueden registrar pagos.'
+      );
+      return;
+    }
+
+    if (estadoPagosPendientes !== 'listo') {
+      Alert.alert(
+        'Verificación no disponible',
+        'No se puede confirmar que no haya un cobro anterior pendiente. Actualiza la información local antes de cobrar.'
+      );
+      return;
+    }
+
+    if (
+      !pedido ||
+      pedido.id === null ||
+      pedido.id === undefined ||
+      !Number.isInteger(Number(pedido.id)) ||
+      Number(pedido.id) <= 0
+    ) {
+      Alert.alert(
+        'No se puede cobrar',
+        'No se encontró un identificador válido en los pedidos autenticados.'
+      );
+      return;
+    }
+
+    if (pedido.estado !== 'PENDIENTE_PAGO') {
+      Alert.alert(
+        'No se puede cobrar',
+        'Este pedido ya no está pendiente de pago.'
+      );
+      return;
+    }
+
+    if (pagosPendientesRef.current.has(Number(pedido.id))) {
+      Alert.alert(
+        'Cobro pendiente de verificación',
+        'Consulta el estado del pedido antes de intentar otro cobro.'
+      );
+      return;
+    }
+
+    setMetodoPago('EFECTIVO');
+    setMontoRecibido('');
+    setPedidoParaCobrar(pedido);
+  };
+
+  const registrarCobro = async () => {
+    if (!puedeCobrar(rol) || !pedidoParaCobrar) {
+      return;
+    }
+
+    if (cobroEnCurso.current) {
+      return;
+    }
+
+    const pedidoId = Number(pedidoParaCobrar.id);
+    if (pagosPendientesRef.current.has(pedidoId)) {
+      Alert.alert(
+        'Cobro pendiente de verificación',
+        'Consulta el estado del pedido antes de intentar otro cobro.'
+      );
+      return;
+    }
+    const total = Number(pedidoParaCobrar.total);
+    let monto;
+
+    try {
+      if (
+        pedidoParaCobrar.estado !== 'PENDIENTE_PAGO'
+      ) {
+        throw new Error(
+          'Este pedido ya no está pendiente de pago.'
+        );
+      }
+
+      if (metodoPago === 'EFECTIVO') {
+        monto = validarMontoRecibido(
+          montoRecibido,
+          total
+        );
+      } else {
+        if (!Number.isFinite(total) || total <= 0) {
+          throw new Error('El total del pedido no es válido.');
+        }
+
+        monto = total;
+      }
+    } catch (error) {
+      Alert.alert('Revisa el pago', error.message);
+      return;
+    }
+
+    if (!adquirirBloqueo(cobroEnCurso)) {
+      return;
+    }
+    setCobrando(true);
+
+    let solicitudEnviada = false;
+    let respuestaCobroExitosa = false;
+    try {
+      const intentoProtegido = await guardarPagoPendiente(
+        pedidoId,
+        false
+      );
+      if (!intentoProtegido) {
+        return;
+      }
+
+      const solicitudCobro = apiService.cobrarPedido(
+        pedidoId,
+        metodoPago,
+        monto
+      );
+      solicitudEnviada = true;
+      await solicitudCobro;
+      respuestaCobroExitosa = true;
+
+      const pedidosActualizados = await apiService.getPedidos();
+
+      if (!Array.isArray(pedidosActualizados)) {
+        throw new Error(
+          'La API devolvió una lista de pedidos no válida.'
+        );
+      }
+
+      const lista = pedidosActualizados.filter(
+        pedido =>
+          pedido &&
+          typeof pedido === 'object' &&
+          !Array.isArray(pedido)
+      );
+      setPedidos(lista);
+
+      const pedidoActualizado = lista.find(
+        pedido => Number(pedido.id) === pedidoId
+      );
+
+      if (
+        !pedidoActualizado ||
+        pedidoActualizado.estado === 'PENDIENTE_PAGO'
+      ) {
+        await guardarPagoPendiente(pedidoId);
+        setPedidoParaCobrar(null);
+        Alert.alert(
+          'Cobro pendiente de verificación',
+          'El servidor no confirma un cambio de estado. No intentes otro cobro; consulta con el personal antes de continuar.'
+        );
+        return;
+      }
+
+      setPedidoParaCobrar(null);
+      if (rol === 'CAJERO') {
+        setPedidoBuscado(pedidoActualizado);
+      }
+      await reconciliarPagosPendientes(lista, false);
+      Alert.alert(
+        pedidoActualizado.estado === 'RECIBIDO'
+          ? 'Pago confirmado'
+          : 'Estado confirmado',
+        `El servidor confirma el estado ${formatearEstado(
+          pedidoActualizado.estado
+        )} del pedido.`
+      );
+    } catch (error) {
+      const rechazoHttp =
+        !respuestaCobroExitosa &&
+        Number.isInteger(error?.status) &&
+        error.status >= 400 &&
+        error.status < 500 &&
+        error.status !== 409;
+
+      if (solicitudEnviada && !rechazoHttp) {
+        await guardarPagoPendiente(pedidoId);
+        setPedidoParaCobrar(null);
+        await verificarPagoPendiente(pedidoId);
+      } else if (rechazoHttp) {
+        await resolverPagoRechazado(pedidoId);
+        const mensaje =
+          error instanceof ApiError && error.status === 401
+            ? 'La sesión expiró o fue rechazada. Inicia sesión nuevamente.'
+            : error instanceof ApiError && error.status === 403
+              ? 'El servidor denegó el permiso para registrar este pago.'
+              : error.message ||
+                'El servidor rechazó la solicitud de cobro.';
+
+        Alert.alert('Cobro rechazado', mensaje);
+      } else {
+        await resolverPagoRechazado(pedidoId);
+        Alert.alert(
+          'No se envió el cobro',
+          error.message ||
+            'No fue posible preparar la solicitud de cobro.'
+        );
+      }
+    } finally {
+      cobroEnCurso.current = false;
+      setCobrando(false);
+    }
+  };
+
   // =============================
   // UTILIDADES
   // =============================
 
   const formatearEstado = (estado) => {
+    if (typeof estado !== 'string' || !estado) {
+      return 'No disponible';
+    }
 
     const estados = {
 
@@ -317,6 +784,149 @@ export default function PedidosScreen({
     return '#666';
   };
 
+  const renderFormularioCobro = () => {
+    if (!puedeCobrar(rol)) {
+      return null;
+    }
+
+    const total = Number(pedidoParaCobrar?.total);
+
+    return (
+      <Modal
+        visible={Boolean(pedidoParaCobrar)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          if (!cobrando) {
+            setPedidoParaCobrar(null);
+          }
+        }}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.paymentModal}>
+            <Text style={styles.paymentTitle}>
+              Confirmar pago
+            </Text>
+
+            <Text style={styles.paymentDescription}>
+              Pedido {pedidoParaCobrar?.codigoCorto || `#${pedidoParaCobrar?.id}`}
+            </Text>
+
+            <Text style={styles.paymentTotal}>
+              Total: ${Number.isFinite(total) ? total.toFixed(2) : '0.00'}
+            </Text>
+
+            <Text style={styles.paymentLabel}>
+              Método de pago
+            </Text>
+
+            <View style={styles.paymentMethods}>
+              {METODOS_PAGO.map(metodo => (
+                <TouchableOpacity
+                  key={metodo}
+                  style={[
+                    styles.paymentMethod,
+                    metodoPago === metodo &&
+                      styles.paymentMethodSelected
+                  ]}
+                  onPress={() => setMetodoPago(metodo)}
+                  disabled={cobrando}
+                >
+                  <Text
+                    style={[
+                      styles.paymentMethodText,
+                      metodoPago === metodo &&
+                        styles.paymentMethodTextSelected
+                    ]}
+                  >
+                    {metodo}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            {metodoPago === 'EFECTIVO' ? (
+              <>
+                <Text style={styles.paymentLabel}>
+                  Monto recibido
+                </Text>
+                <TextInput
+                  style={styles.paymentInput}
+                  value={montoRecibido}
+                  onChangeText={setMontoRecibido}
+                  placeholder="Ej. 20.00"
+                  keyboardType="decimal-pad"
+                  editable={!cobrando}
+                />
+              </>
+            ) : (
+              <Text style={styles.paymentNotice}>
+                Registro administrativo; no procesa un pago bancario.
+                Se registrará el total del pedido.
+              </Text>
+            )}
+
+            <TouchableOpacity
+              style={[
+                styles.greenButton,
+                cobrando && styles.buttonDisabled
+              ]}
+              onPress={registrarCobro}
+              disabled={cobrando}
+            >
+              {cobrando ? (
+                <ActivityIndicator color="#fff" />
+              ) : (
+                <Text style={styles.buttonText}>
+                  Confirmar pago
+                </Text>
+              )}
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.cancelPaymentButton}
+              onPress={() => setPedidoParaCobrar(null)}
+              disabled={cobrando}
+            >
+              <Text style={styles.cancelPaymentText}>
+                Cancelar
+              </Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+    );
+  };
+
+  const renderAvisosPagosPendientes = () => {
+    if (
+      !puedeCobrar(rol) ||
+      pagosPendientesVerificacion.length === 0
+    ) {
+      return null;
+    }
+
+    return (
+      <View style={styles.pendingPaymentBox}>
+        <Text style={styles.pendingPaymentText}>
+          Hay cobros cuyo resultado necesita verificación. No vuelvas a
+          registrarlos hasta confirmar el estado con el servidor.
+        </Text>
+        {pagosPendientesVerificacion.map(pedidoId => (
+          <TouchableOpacity
+            key={pedidoId}
+            style={styles.verifyPaymentButton}
+            onPress={() => verificarPagoPendiente(pedidoId)}
+          >
+            <Text style={styles.buttonText}>
+              Verificar pedido #{pedidoId}
+            </Text>
+          </TouchableOpacity>
+        ))}
+      </View>
+    );
+  };
+
   // =============================
   // PEDIDOS PARA COCINA
   // =============================
@@ -365,7 +975,10 @@ export default function PedidosScreen({
                 styles.pedidoTitle
               }
             >
-              {pedido.clienteOMesa ||
+              {typeof pedido.clienteOMesa === 'string' &&
+              pedido.clienteOMesa.trim()
+                ? pedido.clienteOMesa
+                :
                 'Cliente'}
             </Text>
 
@@ -436,10 +1049,11 @@ export default function PedidosScreen({
         )}
 
         <Text style={styles.total}>
-          Total: $
-          {Number(
-            pedido.total || 0
-          ).toFixed(2)}
+          Total:{' '}
+          {Number.isFinite(Number(pedido.total)) &&
+          Number(pedido.total) >= 0
+            ? `$${Number(pedido.total).toFixed(2)}`
+            : 'No disponible'}
         </Text>
 
         {/* ======================
@@ -537,6 +1151,32 @@ export default function PedidosScreen({
 
         )}
 
+        {tipo === 'ADMINISTRADOR' &&
+          pedido.estado ===
+            'PENDIENTE_PAGO' && (
+
+          <TouchableOpacity
+            style={
+              styles.greenButton
+            }
+
+            onPress={() =>
+              abrirFormularioCobro(pedido)
+            }
+          >
+
+            <Text
+              style={
+                styles.buttonText
+              }
+            >
+              💳 Confirmar pago
+            </Text>
+
+          </TouchableOpacity>
+
+        )}
+
       </View>
 
     );
@@ -574,6 +1214,27 @@ export default function PedidosScreen({
 
       </View>
 
+    );
+  }
+
+  if (!ROLES.includes(rol)) {
+    return (
+      <View style={styles.container}>
+        <Text style={styles.title}>
+          Acceso denegado
+        </Text>
+        <Text style={styles.empty}>
+          Tu cuenta no tiene un rol válido para consultar pedidos.
+        </Text>
+        <TouchableOpacity
+          onPress={onBack}
+          style={styles.backButton}
+        >
+          <Text style={styles.backText}>
+            ← Volver
+          </Text>
+        </TouchableOpacity>
+      </View>
     );
   }
 
@@ -619,8 +1280,8 @@ export default function PedidosScreen({
         <FlatList
           data={pedidosCocina}
 
-          keyExtractor={item =>
-            item.id.toString()
+          keyExtractor={(item, index) =>
+            item.id?.toString?.() || `pedido-${index}`
           }
 
           renderItem={({ item }) => (
@@ -728,6 +1389,8 @@ export default function PedidosScreen({
         <Text style={styles.subtitle}>
           Cobra pedidos y registra entregas
         </Text>
+
+        {renderAvisosPagosPendientes()}
 
         {/* BUSCAR CÓDIGO */}
 
@@ -844,7 +1507,9 @@ export default function PedidosScreen({
                 styles.resultadoInfo
               }
             >
-              {pedidoBuscado.clienteOMesa}
+              {typeof pedidoBuscado.clienteOMesa === 'string'
+                ? pedidoBuscado.clienteOMesa
+                : 'Cliente'}
             </Text>
 
             <Text
@@ -871,7 +1536,10 @@ export default function PedidosScreen({
             </Text>
 
             {pedidoBuscado.estado ===
-              'PENDIENTE_PAGO' && (
+              'PENDIENTE_PAGO' &&
+              !pagosPendientesRef.current.has(
+                Number(pedidoBuscado.id)
+              ) && (
 
               <TouchableOpacity
                 style={
@@ -879,9 +1547,8 @@ export default function PedidosScreen({
                 }
 
                 onPress={() =>
-                  actualizarEstado(
-                    pedidoBuscado,
-                    'RECIBIDO'
+                  abrirFormularioCobro(
+                    pedidoBuscado
                   )
                 }
               >
@@ -898,15 +1565,22 @@ export default function PedidosScreen({
 
             )}
 
-            {pedidoBuscado.estado !==
-              'PENDIENTE_PAGO' && (
+            {(pedidoBuscado.estado !==
+              'PENDIENTE_PAGO' ||
+              pagosPendientesRef.current.has(
+                Number(pedidoBuscado.id)
+              )) && (
 
               <Text
                 style={
                   styles.infoMessage
                 }
               >
-                Este pedido ya no está pendiente de pago.
+                {pagosPendientesRef.current.has(
+                  Number(pedidoBuscado.id)
+                )
+                  ? 'El resultado del cobro requiere verificación antes de intentar otro.'
+                  : 'Este pedido ya no está pendiente de pago.'}
               </Text>
 
             )}
@@ -926,8 +1600,8 @@ export default function PedidosScreen({
         <FlatList
           data={pedidosListos}
 
-          keyExtractor={item =>
-            item.id.toString()
+          keyExtractor={(item, index) =>
+            item.id?.toString?.() || `pedido-${index}`
           }
 
           renderItem={({ item }) => (
@@ -964,6 +1638,8 @@ export default function PedidosScreen({
           }
         />
 
+        {renderFormularioCobro()}
+
       </View>
 
     );
@@ -999,6 +1675,8 @@ export default function PedidosScreen({
       <Text style={styles.subtitle}>
         Consulta general de pedidos
       </Text>
+
+      {renderAvisosPagosPendientes()}
 
       <View
         style={
@@ -1093,8 +1771,8 @@ export default function PedidosScreen({
       <FlatList
         data={pedidos}
 
-        keyExtractor={item =>
-          item.id.toString()
+        keyExtractor={(item, index) =>
+          item.id?.toString?.() || `pedido-${index}`
         }
 
         renderItem={({ item }) => (
@@ -1130,6 +1808,8 @@ export default function PedidosScreen({
 
         }
       />
+
+      {renderFormularioCobro()}
 
     </View>
 
@@ -1266,10 +1946,117 @@ const styles = StyleSheet.create({
     marginTop: 10
   },
 
+  buttonDisabled: {
+    opacity: 0.6
+  },
+
   buttonText: {
     color: '#fff',
     textAlign: 'center',
     fontWeight: 'bold'
+  },
+
+  modalOverlay: {
+    flex: 1,
+    justifyContent: 'center',
+    padding: 20,
+    backgroundColor: 'rgba(0, 0, 0, 0.45)'
+  },
+
+  paymentModal: {
+    backgroundColor: '#fff',
+    borderRadius: 18,
+    padding: 20,
+    elevation: 5
+  },
+
+  paymentTitle: {
+    color: '#222',
+    fontSize: 21,
+    fontWeight: 'bold',
+    textAlign: 'center'
+  },
+
+  paymentDescription: {
+    color: '#666',
+    fontSize: 14,
+    marginTop: 10,
+    textAlign: 'center'
+  },
+
+  paymentTotal: {
+    color: '#222',
+    fontSize: 18,
+    fontWeight: 'bold',
+    marginTop: 8,
+    marginBottom: 18,
+    textAlign: 'center'
+  },
+
+  paymentLabel: {
+    color: '#444',
+    fontSize: 14,
+    fontWeight: '600',
+    marginBottom: 8
+  },
+
+  paymentMethods: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    marginBottom: 15
+  },
+
+  paymentMethod: {
+    borderWidth: 1,
+    borderColor: '#DDD',
+    borderRadius: 9,
+    marginRight: 7,
+    marginBottom: 7,
+    paddingHorizontal: 10,
+    paddingVertical: 9
+  },
+
+  paymentMethodSelected: {
+    backgroundColor: '#FFF1E5',
+    borderColor: '#FF7A00'
+  },
+
+  paymentMethodText: {
+    color: '#444',
+    fontSize: 12,
+    fontWeight: '600'
+  },
+
+  paymentMethodTextSelected: {
+    color: '#C45E00'
+  },
+
+  paymentInput: {
+    borderWidth: 1,
+    borderColor: '#DDD',
+    borderRadius: 10,
+    backgroundColor: '#FAFAFA',
+    color: '#222',
+    fontSize: 16,
+    marginBottom: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 11
+  },
+
+  paymentNotice: {
+    color: '#666',
+    lineHeight: 20,
+    marginBottom: 7
+  },
+
+  cancelPaymentButton: {
+    alignItems: 'center',
+    paddingVertical: 12
+  },
+
+  cancelPaymentText: {
+    color: '#666',
+    fontWeight: '600'
   },
 
   buscarCard: {
@@ -1349,6 +2136,26 @@ const styles = StyleSheet.create({
     color: '#CCC',
     marginTop: 12,
     fontSize: 12
+  },
+
+  pendingPaymentBox: {
+    backgroundColor: '#FFF0D9',
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 16
+  },
+
+  pendingPaymentText: {
+    color: '#8A4B08',
+    textAlign: 'center',
+    marginBottom: 8
+  },
+
+  verifyPaymentButton: {
+    backgroundColor: '#9A4D00',
+    padding: 11,
+    borderRadius: 10,
+    marginTop: 6
   },
 
   listTitle: {
