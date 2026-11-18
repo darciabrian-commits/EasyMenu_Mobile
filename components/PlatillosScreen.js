@@ -24,6 +24,8 @@ export default function PlatillosScreen({ onBack }) {
   const [editingId, setEditingId] = useState(null);
   const [productos, setProductos] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [disponibilidadEnCurso, setDisponibilidadEnCurso] =
+    useState(null);
 
   const cargarProductos = async () => {
     try {
@@ -188,6 +190,41 @@ export default function PlatillosScreen({ onBack }) {
     );
   };
 
+  const cambiarDisponibilidad = async (item) => {
+    if (
+      !item ||
+      item.activo !== true ||
+      !Number.isSafeInteger(Number(item.id)) ||
+      Number(item.id) <= 0 ||
+      disponibilidadEnCurso !== null
+    ) {
+      return;
+    }
+
+    const disponible = item.disponible !== true;
+    setDisponibilidadEnCurso(Number(item.id));
+    try {
+      await apiService.cambiarDisponibilidadProducto(
+        Number(item.id),
+        disponible
+      );
+      await cargarProductos();
+      Alert.alert(
+        'Disponibilidad actualizada',
+        disponible
+          ? 'El producto está disponible en el menú.'
+          : 'El producto quedó marcado como agotado.'
+      );
+    } catch (error) {
+      Alert.alert(
+        'No se pudo actualizar',
+        error.message || 'No se pudo cambiar la disponibilidad.'
+      );
+    } finally {
+      setDisponibilidadEnCurso(null);
+    }
+  };
+
   return (
     <View style={styles.container}>
 
@@ -333,10 +370,35 @@ export default function PlatillosScreen({ onBack }) {
                 {precioValido(item.precio)
                   ? Number(item.precio).toFixed(2)
                   : 'Precio no válido'}
+                {' · '}
+                {item.activo === true
+                  ? item.disponible === true
+                    ? 'Disponible'
+                    : 'Agotado'
+                  : 'Dado de baja'}
               </Text>
             </View>
 
             <View style={styles.actionsRow}>
+              <TouchableOpacity
+                style={styles.availabilityBtn}
+                disabled={
+                  item.activo !== true ||
+                  item.id === null ||
+                  item.id === undefined ||
+                  item.id === '' ||
+                  disponibilidadEnCurso !== null
+                }
+                onPress={() => cambiarDisponibilidad(item)}
+              >
+                <Text style={styles.actionText}>
+                  {disponibilidadEnCurso === Number(item.id)
+                    ? '...'
+                    : item.disponible === true
+                      ? 'Agotar'
+                      : 'Habilitar'}
+                </Text>
+              </TouchableOpacity>
 
               <TouchableOpacity
                 style={styles.editBtn}
@@ -539,6 +601,13 @@ const styles = StyleSheet.create({
   deleteBtn: {
     flex: 1,
     backgroundColor: '#222',
+    padding: 10,
+    borderRadius: 9
+  },
+
+  availabilityBtn: {
+    flex: 1,
+    backgroundColor: '#1565C0',
     padding: 10,
     borderRadius: 9
   },

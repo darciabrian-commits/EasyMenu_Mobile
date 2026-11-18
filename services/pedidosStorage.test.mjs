@@ -40,8 +40,11 @@ const storageSourceForTest = storageSource
     'const AsyncStorage = globalThis.__asyncStorageMock;'
   )
   .replace(
-    "import { normalizarHistorialPedidos } from './pedidoUtils';",
-    `const { normalizarHistorialPedidos } = await import('${utilsUrl}');`
+    `import {
+  normalizarHistorialPedidos,
+  uuidV4Valido
+} from './pedidoUtils';`,
+    `const { normalizarHistorialPedidos, uuidV4Valido } = await import('${utilsUrl}');`
   );
 const { pedidosStorage } = await import(
   `data:text/javascript;base64,${Buffer.from(storageSourceForTest).toString('base64')}`
@@ -184,4 +187,42 @@ test('a pending order attempt stores only its status and optional tracking code'
     valores.get('@easymenu_intento_pedido_pendiente'),
     '{"estado":"ACEPTADO_CON_CODIGO","codigoCorto":"A8301F"}'
   );
+});
+
+test('a pending idempotent order keeps its UUID and immutable payload across reloads', async () => {
+  const payload = {
+    clienteOMesa: 'Mesa 4',
+    items: [{ productoId: 7, cantidad: 2, notas: '' }]
+  };
+  await pedidosStorage.guardarIntentoPedidoPendiente({
+    estado: 'RESULTADO_DESCONOCIDO',
+    codigoCorto: '',
+    idempotencyKey: '123e4567-e89b-42d3-a456-426614174000',
+    payload
+  });
+  payload.items[0].cantidad = 99;
+
+  const reload = await pedidosStorage.obtenerIntentoPedidoPendiente();
+  assert.equal(
+    reload.idempotencyKey,
+    '123e4567-e89b-42d3-a456-426614174000'
+  );
+  assert.deepEqual(reload.payload, {
+    clienteOMesa: 'Mesa 4',
+    items: [{ productoId: 7, cantidad: 2, notas: '' }]
+  });
+  assert.match(
+    reload.idempotencyKey,
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+  );
+});
+
+test('Retry-After for payment operations persists and can be removed', async () => {
+  const retryAt = Date.now() + 5000;
+  await pedidosStorage.guardarRetryAtPago(17, retryAt);
+  assert.deepEqual(await pedidosStorage.obtenerRetryAtPagos(), {
+    17: retryAt
+  });
+  await pedidosStorage.limpiarRetryAtPago(17);
+  assert.deepEqual(await pedidosStorage.obtenerRetryAtPagos(), {});
 });

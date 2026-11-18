@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -15,7 +15,8 @@ import {
   adquirirBloqueo,
   crearItemsPedido,
   precioValido,
-  validarCarrito
+  validarCarrito,
+  uuidV4Valido
 } from '../services/pedidoUtils';
 
 export default function ConfirmarPedidoScreen({
@@ -23,16 +24,30 @@ export default function ConfirmarPedidoScreen({
   onBack,
   onPedidoCreado,
   onIniciarPedido,
+  onPrepararReintento,
   onResultadoPedidoDesconocido,
   onPedidoRechazado,
-  pedidoPendienteVerificacion = false
+  intentoPendiente = null
 }) {
   const [clienteOMesa, setClienteOMesa] = useState('');
   const [enviando, setEnviando] = useState(false);
   const [resultadoIndeterminado, setResultadoIndeterminado] =
     useState(false);
   const pedidoEnCurso = useRef(false);
+  const [ahora, setAhora] = useState(Date.now());
   const carritoActual = Array.isArray(carrito) ? carrito : [];
+  const payloadPendiente = intentoPendiente?.payload;
+  const esperaConocida = Number.isSafeInteger(intentoPendiente?.retryAt);
+  const tieneIntentoRecuperable =
+    uuidV4Valido(intentoPendiente?.idempotencyKey) &&
+    payloadPendiente;
+  const puedeReintentar = Boolean(
+    tieneIntentoRecuperable &&
+    (!esperaConocida || ahora >= intentoPendiente.retryAt)
+  );
+  const tiempoEspera = esperaConocida
+    ? Math.max(0, intentoPendiente.retryAt - ahora)
+    : 0;
 
   const total = useMemo(() => {
     return carritoActual.reduce(
@@ -49,44 +64,70 @@ export default function ConfirmarPedidoScreen({
   }, [carritoActual]);
   const errorCarrito = validarCarrito(carrito);
 
+  useEffect(() => {
+    if (!esperaConocida) {
+      return undefined;
+    }
+
+    const timer = setInterval(() => {
+      const currentTime = Date.now();
+      setAhora(currentTime);
+      if (currentTime >= intentoPendiente.retryAt) {
+        clearInterval(timer);
+      }
+    }, 1000);
+
+    return () => clearInterval(timer);
+  }, [esperaConocida, intentoPendiente?.retryAt]);
+
   const confirmarPedido = async () => {
     if (pedidoEnCurso.current) {
       return;
     }
 
-    if (pedidoPendienteVerificacion || resultadoIndeterminado) {
-      Alert.alert(
-        'Pedido pendiente de verificación',
-        'No vuelvas a enviar el pedido. Consulta con el personal antes de intentarlo de nuevo.'
-      );
-      return;
-    }
+    const reintento = Boolean(intentoPendiente);
+    if (reintento) {
+      if (!puedeReintentar) {
+        Alert.alert(
+          'Intento pendiente',
+          'Este intento no puede reintentarse todavía. Si fue guardado por una versión anterior, confirma primero su estado con el personal.'
+        );
+        return;
+      }
+    } else {
+      if (resultadoIndeterminado) {
+        Alert.alert(
+          'Pedido pendiente de verificación',
+          'No vuelvas a enviar el pedido hasta recuperar el intento guardado.'
+        );
+        return;
+      }
 
-    if (!clienteOMesa.trim()) {
-      Alert.alert(
-        'Dato requerido',
-        'Ingresa tu nombre o número de mesa.'
-      );
-      return;
-    }
+      if (!clienteOMesa.trim()) {
+        Alert.alert(
+          'Dato requerido',
+          'Ingresa tu nombre o número de mesa.'
+        );
+        return;
+      }
 
-    if (errorCarrito) {
-      Alert.alert(
-        'Revisa tu pedido',
-        errorCarrito
-      );
-      return;
+      if (errorCarrito) {
+        Alert.alert('Revisa tu pedido', errorCarrito);
+        return;
+      }
     }
 
     let pedido;
-    try {
-      pedido = {
-        clienteOMesa: clienteOMesa.trim(),
-        items: crearItemsPedido(carrito)
-      };
-    } catch (error) {
-      Alert.alert('Revisa tu pedido', error.message);
-      return;
+    if (!reintento) {
+      try {
+        pedido = {
+          clienteOMesa: clienteOMesa.trim(),
+          items: crearItemsPedido(carrito)
+        };
+      } catch (error) {
+        Alert.alert('Revisa tu pedido', error.message);
+        return;
+      }
     }
 
     if (!adquirirBloqueo(pedidoEnCurso)) {
@@ -94,12 +135,24 @@ export default function ConfirmarPedidoScreen({
     }
 
     setEnviando(true);
-    let intentoIniciado = false;
     let solicitudEnviada = false;
     try {
-      await onIniciarPedido?.();
-      intentoIniciado = true;
-      const solicitudPedido = apiService.createPedido(pedido);
+      const intento = reintento
+        ? await onPrepararReintento?.()
+        : await onIniciarPedido?.(pedido);
+      if (
+        !intento ||
+        !uuidV4Valido(intento.idempotencyKey) ||
+        !intento.payload
+      ) {
+        throw new Error(
+          'No fue posible recuperar una clave y un contenido de pedido válidos.'
+        );
+      }
+      const solicitudPedido = apiService.createPedido(
+        intento.payload,
+        intento.idempotencyKey
+      );
       solicitudEnviada = true;
       const respuesta = await solicitudPedido;
 
@@ -108,9 +161,6 @@ export default function ConfirmarPedidoScreen({
       console.log(error);
 
       if (!solicitudEnviada) {
-        if (intentoIniciado) {
-          await onPedidoRechazado?.();
-        }
         Alert.alert(
           'No se envió el pedido',
           error?.message ||
@@ -120,7 +170,8 @@ export default function ConfirmarPedidoScreen({
         Number.isInteger(error?.status) &&
         error.status >= 400 &&
         error.status < 500 &&
-        error.status !== 409
+        error.status !== 409 &&
+        error.status !== 429
       ) {
         const intentoResuelto =
           await onPedidoRechazado?.();
@@ -149,8 +200,14 @@ export default function ConfirmarPedidoScreen({
         setResultadoIndeterminado(true);
         await onResultadoPedidoDesconocido?.(error);
         Alert.alert(
-          'Resultado pendiente de verificación',
-          'No es posible confirmar si el servidor procesó el pedido. No lo envíes de nuevo; consulta con el personal antes de realizar otro intento.'
+          error?.status === 429
+            ? 'Límite de solicitudes'
+            : 'Resultado pendiente de verificación',
+          error?.status === 429
+            ? Number.isFinite(error.retryAfterMs)
+              ? `Espera ${Math.ceil(error.retryAfterMs / 1000)} segundos antes de reintentar el mismo pedido.`
+              : 'El servidor limitó las solicitudes. Reintenta únicamente el mismo pedido; no se creará una clave nueva.'
+            : 'No es posible confirmar si el servidor procesó el pedido. Reintenta únicamente esta operación con la misma clave o consulta con el personal.'
         );
       }
     } finally {
@@ -165,7 +222,9 @@ export default function ConfirmarPedidoScreen({
         <Text style={styles.itemName}>
           {typeof item?.nombre === 'string' && item.nombre.trim()
             ? item.nombre
-            : 'Producto no disponible'}
+            : intentoPendiente
+              ? `Producto #${item?.productoId ?? '—'}`
+              : 'Producto no disponible'}
         </Text>
 
         <Text style={styles.itemQuantity}>
@@ -215,30 +274,41 @@ export default function ConfirmarPedidoScreen({
         style={styles.input}
         placeholder="Ej. Mesa 4 o Brian"
         placeholderTextColor="#999"
-        value={clienteOMesa}
+        value={
+          typeof payloadPendiente?.clienteOMesa === 'string'
+            ? payloadPendiente.clienteOMesa
+            : clienteOMesa
+        }
         onChangeText={setClienteOMesa}
-        editable={!enviando}
+        editable={!enviando && !intentoPendiente}
       />
 
       <Text style={styles.sectionTitle}>
-        Resumen del pedido
+        {intentoPendiente
+          ? 'Contenido inmutable del intento pendiente'
+          : 'Resumen del pedido'}
       </Text>
 
-      {errorCarrito && (
+      {!intentoPendiente && errorCarrito && (
         <Text style={styles.validationError}>
           {errorCarrito}
         </Text>
       )}
 
-      {(resultadoIndeterminado || pedidoPendienteVerificacion) && (
+      {(resultadoIndeterminado || intentoPendiente) && (
         <Text style={styles.pendingMessage}>
-          Este pedido requiere verificación. No vuelvas a enviarlo;
-          consulta con el personal.
+          {tieneIntentoRecuperable
+            ? `El reintento conservará la misma clave y el mismo contenido (${intentoPendiente.idempotencyKey}).`
+            : 'Este intento anterior no contiene una clave y un contenido recuperables. No se enviará un pedido nuevo; confirma su estado con el personal.'}
         </Text>
       )}
 
       <FlatList
-        data={carritoActual}
+        data={
+          intentoPendiente
+            ? payloadPendiente?.items || []
+            : carritoActual
+        }
         keyExtractor={(item, index) =>
           item?.id?.toString?.() || `invalido-${index}`
         }
@@ -256,26 +326,34 @@ export default function ConfirmarPedidoScreen({
           </Text>
 
           <Text style={styles.total}>
-            ${total.toFixed(2)}
+            {intentoPendiente ? 'No disponible' : `$${total.toFixed(2)}`}
           </Text>
         </View>
+
+        {tiempoEspera > 0 && (
+          <Text style={styles.validationError}>
+            Reintento disponible en {Math.ceil(tiempoEspera / 1000)} s.
+          </Text>
+        )}
 
         <TouchableOpacity
           style={[
             styles.confirmButton,
             enviando &&
               styles.confirmButtonDisabled,
-            Boolean(errorCarrito) &&
+            !intentoPendiente && Boolean(errorCarrito) &&
               styles.confirmButtonDisabled,
-            (resultadoIndeterminado || pedidoPendienteVerificacion) &&
+            Boolean(intentoPendiente) && !puedeReintentar &&
+              styles.confirmButtonDisabled,
+            resultadoIndeterminado && !intentoPendiente &&
               styles.confirmButtonDisabled
           ]}
           onPress={confirmarPedido}
           disabled={
             enviando ||
-            Boolean(errorCarrito) ||
-            resultadoIndeterminado ||
-            pedidoPendienteVerificacion
+            (!intentoPendiente && Boolean(errorCarrito)) ||
+            (resultadoIndeterminado && !intentoPendiente) ||
+            (Boolean(intentoPendiente) && !puedeReintentar)
           }
         >
           {enviando ? (
@@ -284,7 +362,9 @@ export default function ConfirmarPedidoScreen({
             />
           ) : (
             <Text style={styles.confirmText}>
-              Confirmar pedido
+              {intentoPendiente
+                ? 'Reintentar mismo pedido'
+                : 'Confirmar pedido'}
             </Text>
           )}
         </TouchableOpacity>

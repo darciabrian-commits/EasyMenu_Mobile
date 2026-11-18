@@ -1,12 +1,20 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+
+globalThis.__expoCryptoMock = { randomUUID };
 
 const utilsSource = await readFile(
   new URL('./pedidoUtils.js', import.meta.url),
   'utf8'
 );
 const utilsUrl = `data:text/javascript;base64,${Buffer.from(utilsSource).toString('base64')}`;
+const resumenVentasUtilsSource = await readFile(
+  new URL('./resumenVentasUtils.js', import.meta.url),
+  'utf8'
+);
+const resumenVentasUtilsUrl = `data:text/javascript;base64,${Buffer.from(resumenVentasUtilsSource).toString('base64')}`;
 const apiSource = await readFile(
   new URL('./api.js', import.meta.url),
   'utf8'
@@ -14,6 +22,12 @@ const apiSource = await readFile(
 const apiSourceWithUtils = apiSource.replace(
   "import { normalizarCodigoPedido } from './pedidoUtils';",
   `const { normalizarCodigoPedido } = await import('${utilsUrl}');`
+).replace(
+  "import {\n  fechaValida,\n  normalizarResumenVentas,\n  preservarNumerosResumen\n} from './resumenVentasUtils';",
+  `const { fechaValida, normalizarResumenVentas, preservarNumerosResumen } = await import('${resumenVentasUtilsUrl}');`
+).replace(
+  "import * as Crypto from 'expo-crypto';",
+  'const Crypto = globalThis.__expoCryptoMock;'
 );
 const apiModule = await import(
   `data:text/javascript;base64,${Buffer.from(apiSourceWithUtils).toString('base64')}`
@@ -23,6 +37,7 @@ const {
   apiService,
   ApiError,
   puedeCobrar,
+  puedeConsultarResumenVentas,
   validarMontoRecibido
 } = apiModule;
 const utilsModule = await import(utilsUrl);
@@ -34,14 +49,60 @@ const {
   precioValido,
   validarCarrito
 } = utilsModule;
+const pagoUtilsSource = await readFile(
+  new URL('./pagoUtils.js', import.meta.url),
+  'utf8'
+);
+const pagoUtilsUrl = `data:text/javascript;base64,${Buffer.from(pagoUtilsSource).toString('base64')}`;
+const {
+  normalizarPago,
+  resolverPagoNoEncontrado
+} = await import(pagoUtilsUrl);
+const {
+  fechaValida,
+  formatearImporte
+} = await import(resumenVentasUtilsUrl);
 
 const originalFetch = globalThis.fetch;
+const idempotencyKey = '123e4567-e89b-42d3-a456-426614174000';
 
-const jsonResponse = (body, status = 200) => ({
+const jsonResponse = (body, status = 200, headers = {}) => ({
   ok: status >= 200 && status < 300,
   status,
+  headers: {
+    get: name => headers[name] ?? headers[name.toLowerCase()] ?? null
+  },
   json: async () => body
 });
+
+const textResponse = (body, status = 200, headers = {}) => ({
+  ok: status >= 200 && status < 300,
+  status,
+  headers: {
+    get: name => headers[name] ?? headers[name.toLowerCase()] ?? null
+  },
+  text: async () => body
+});
+
+const resumenVentasEjemplo = {
+  fecha: '2026-11-17',
+  cantidadCobrosRegistrados: 3,
+  totalCobradoEfectivo: '20.00',
+  totalCobradoTarjeta: '30.25',
+  totalCobradoTransferencia: '40.50',
+  totalBrutoVentas: '90.75',
+  cantidadReembolsosRegistrados: 1,
+  totalReembolsos: '5.25',
+  totalNetoVentas: '85.50'
+};
+
+const autenticarAdminResumen = async () => {
+  globalThis.fetch = async () => jsonResponse({
+    token: 'admin-token',
+    rol: 'ADMINISTRADOR'
+  });
+  await apiService.login('admin@example.com', 'secret');
+};
 
 test.afterEach(() => {
   apiService.logout();
@@ -217,7 +278,7 @@ test('payment failure is surfaced and does not clear an otherwise valid session'
     error =>
       error instanceof ApiError &&
       error.status === 500 &&
-      error.message === 'Error 500'
+      error.message.includes('servidor encontró un error')
   );
 
   let protectedCalls = 0;
@@ -320,7 +381,7 @@ test('invalid order codes are rejected before making a request', async () => {
 
 test('public order HTTP errors expose useful status-specific messages', async () => {
   for (const [status, message] of [
-    [404, /No se encontró el pedido/],
+    [404, /No se encontró el recurso/],
     [429, /demasiadas consultas/i]
   ]) {
     globalThis.fetch = async () => jsonResponse({}, status);
@@ -334,7 +395,7 @@ test('public order HTTP errors expose useful status-specific messages', async ()
   }
 });
 
-test('HTTP errors distinguish validation, authentication, authorization and conflict', async () => {
+test('HTTP errors distinguish validation, authentication, authorization, conflict and rate limit', async () => {
   const messages = new Map([
     [400, /datos no válidos/i],
     [401, /sesión no es válida/i],
@@ -354,6 +415,30 @@ test('HTTP errors distinguish validation, authentication, authorization and conf
         message.test(error.message)
     );
   }
+});
+
+test('HTTP 429 parses Retry-After seconds and HTTP dates', async () => {
+  globalThis.fetch = async () =>
+    jsonResponse({}, 429, { 'Retry-After': '3' });
+  await assert.rejects(
+    apiService.getProductos(),
+    error =>
+      error.status === 429 &&
+      error.retryAfterMs === 3000
+  );
+
+  const retryAt = Date.now() + 4000;
+  globalThis.fetch = async () =>
+    jsonResponse({}, 429, {
+      'Retry-After': new Date(retryAt).toUTCString()
+    });
+  await assert.rejects(
+    apiService.getProductos(),
+    error =>
+      error.status === 429 &&
+      error.retryAfterMs > 0 &&
+      error.retryAfterMs <= 4000
+  );
 });
 
 test('null public-order fields are normalized without exposing internal data', () => {
@@ -447,32 +532,87 @@ test('order payload retains the API contract and excludes client-calculated pric
   assert.throws(() => crearItemsPedido([]), /al menos un producto/i);
 });
 
-test('create order sends the exact client contract without prices', async () => {
+test('create order sends the exact client contract and idempotency key', async () => {
   let request;
   globalThis.fetch = async (url, options) => {
     request = { url, options };
     return jsonResponse({ codigoCorto: 'A8301F' });
   };
 
-  await apiService.createPedido({
-    clienteOMesa: 'Mesa 4',
-    items: crearItemsPedido([
-      {
-        id: 7,
-        nombre: 'Platillo',
-        precio: 12.5,
-        activo: true,
-        disponible: true,
-        cantidad: 2
-      }
-    ])
-  });
+  await apiService.createPedido(
+    {
+      clienteOMesa: 'Mesa 4',
+      items: crearItemsPedido([
+        {
+          id: 7,
+          nombre: 'Platillo',
+          precio: 12.5,
+          activo: true,
+          disponible: true,
+          cantidad: 2
+        }
+      ])
+    },
+    idempotencyKey
+  );
 
   assert.ok(request.url.endsWith('/pedidos'));
+  assert.equal(request.options.headers['Idempotency-Key'], idempotencyKey);
   assert.deepEqual(JSON.parse(request.options.body), {
     clienteOMesa: 'Mesa 4',
     items: [{ productoId: 7, cantidad: 2, notas: '' }]
   });
+
+  test('explicit order replays keep the same UUID header and serialized payload', async () => {
+    const requests = [];
+    globalThis.fetch = async (url, options) => {
+      requests.push({ url, options });
+      return jsonResponse({ codigoCorto: 'A8301F' });
+    };
+    const payload = {
+      clienteOMesa: 'Mesa 4',
+      items: [{ productoId: 7, cantidad: 1, notas: '' }]
+    };
+
+    await apiService.createPedido(payload, idempotencyKey);
+    payload.items[0].cantidad = 9;
+    await apiService.createPedido(
+      {
+        clienteOMesa: 'Mesa 4',
+        items: [{ productoId: 7, cantidad: 1, notas: '' }]
+      },
+      idempotencyKey
+    );
+
+    assert.equal(requests.length, 2);
+    assert.deepEqual(
+      requests.map(({ options }) => options.headers['Idempotency-Key']),
+      [idempotencyKey, idempotencyKey]
+    );
+    assert.equal(requests[0].options.body, requests[1].options.body);
+  });
+});
+
+test('secure key generation returns a UUID v4 and rejects missing keys before POST', async () => {
+  const key = apiService.generarIdempotencyKey();
+  assert.match(
+    key,
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+  );
+
+  let requestCount = 0;
+  globalThis.fetch = async () => {
+    requestCount += 1;
+    return jsonResponse({});
+  };
+  assert.throws(
+    () => apiService.createPedido({
+      clienteOMesa: 'Mesa 4',
+      items: [{ productoId: 7, cantidad: 1, notas: '' }]
+    }),
+    error => error.code === 'INVALID_IDEMPOTENCY_KEY'
+  );
+  assert.equal(requestCount, 0);
 });
 
 test('local history keeps every entry and stores only minimal public fields', () => {
@@ -513,7 +653,7 @@ test('failed order creation is not automatically retried', async () => {
     apiService.createPedido({
       clienteOMesa: 'Mesa 4',
       items: [{ productoId: 7, cantidad: 1, notas: '' }]
-    }),
+    }, idempotencyKey),
     error =>
       error instanceof ApiError &&
       error.code === 'CONNECTION_ERROR'
@@ -564,10 +704,10 @@ test('a created order keeps its code when a later public lookup fails', async ()
     throw new TypeError('Network unavailable');
   };
 
-  const pedido = await apiService.createPedido({
+  const pedido =   await apiService.createPedido({
     clienteOMesa: 'Mesa 4',
     items: [{ productoId: 7, cantidad: 1, notas: '' }]
-  });
+  }, idempotencyKey);
   assert.equal(pedido.codigoCorto, 'A8301F');
 
   await assert.rejects(
@@ -584,7 +724,7 @@ test('a successful order response without a code is returned for accepted-but-un
     await apiService.createPedido({
       clienteOMesa: 'Mesa 4',
       items: [{ productoId: 7, cantidad: 1, notas: '' }]
-    }),
+    }, idempotencyKey),
     {}
   );
 
@@ -599,7 +739,7 @@ test('a successful order response without a code is returned for accepted-but-un
     await apiService.createPedido({
       clienteOMesa: 'Mesa 4',
       items: [{ productoId: 7, cantidad: 1, notas: '' }]
-    }),
+    }, idempotencyKey),
     null
   );
 });
@@ -617,7 +757,7 @@ test('a 2xx response with invalid JSON is distinguished from an HTTP rejection',
     apiService.createPedido({
       clienteOMesa: 'Mesa 4',
       items: [{ productoId: 7, cantidad: 1, notas: '' }]
-    }),
+    }, idempotencyKey),
     error =>
       error instanceof ApiError &&
       error.status === 200 &&
@@ -638,7 +778,7 @@ test('a timed-out order creation remains an unknown result and is not retried', 
     apiService.createPedido({
       clienteOMesa: 'Mesa 4',
       items: [{ productoId: 7, cantidad: 1, notas: '' }]
-    }),
+    }, idempotencyKey),
     error =>
       error instanceof ApiError &&
       error.code === 'REQUEST_TIMEOUT' &&
@@ -669,4 +809,340 @@ test('failed payment is not automatically retried', async () => {
       error.code === 'CONNECTION_ERROR'
   );
   assert.equal(paymentRequests, 1);
+});
+
+test('payment lookup uses an authenticated pedido-specific endpoint', async () => {
+  const requests = [];
+  globalThis.fetch = async (url, options) => {
+    requests.push({ url, options });
+    if (url.endsWith('/auth/login')) {
+      return jsonResponse({
+        token: 'valid-token',
+        rol: 'CAJERO'
+      });
+    }
+    return jsonResponse({
+      id: 21,
+      pedidoId: 7,
+      montoTotal: 20,
+      estado: 'COMPLETADO'
+    });
+  };
+
+  await apiService.login('caja@example.com', 'secret');
+  const pago = await apiService.getPagoPorPedido(7);
+  assert.ok(requests[1].url.endsWith('/pagos/pedido/7'));
+  assert.equal(requests[1].options.headers.Authorization, 'Bearer valid-token');
+  assert.equal(pago.estado, 'COMPLETADO');
+});
+
+test('payment lookup validates IDs and surfaces 404 without treating it as permission to charge', async () => {
+  globalThis.fetch = async url => url.endsWith('/auth/login')
+    ? jsonResponse({ token: 'valid-token', rol: 'CAJERO' })
+    : jsonResponse({}, 404);
+  assert.throws(
+    () => apiService.getPagoPorPedido(0),
+    /identificador del pedido/
+  );
+  await apiService.login('caja@example.com', 'secret');
+  await assert.rejects(
+    apiService.getPagoPorPedido(7),
+    error => error.status === 404
+  );
+  assert.equal(
+    resolverPagoNoEncontrado(
+      [{ id: 7, estado: 'PENDIENTE_PAGO' }],
+      7
+    ).tipo,
+    'sin_pago'
+  );
+  assert.equal(
+    resolverPagoNoEncontrado([], 7).tipo,
+    'pedido_no_encontrado'
+  );
+  assert.equal(
+    resolverPagoNoEncontrado(
+      [{ id: 7, estado: 'RECIBIDO' }],
+      7
+    ).tipo,
+    'inconcluso'
+  );
+});
+
+test('payment DTO normalizer recognizes completed and refunded states only', () => {
+  assert.equal(
+    normalizarPago({
+      id: 21,
+      pedidoId: 7,
+      montoTotal: '20.00',
+      estado: 'COMPLETADO'
+    }, 7).montoTotal,
+    20
+  );
+  assert.equal(
+    normalizarPago({
+      id: 22,
+      pedidoId: 7,
+      montoTotal: 20,
+      estado: 'REEMBOLSADO'
+    }, 7).estado,
+    'REEMBOLSADO'
+  );
+  assert.equal(
+    normalizarPago({ id: 21, pedidoId: 8, estado: 'COMPLETADO' }, 7),
+    null
+  );
+  assert.equal(
+    normalizarPago({ id: 21, pedidoId: 7, estado: 'UNKNOWN' }, 7),
+    null
+  );
+});
+
+test('product availability uses the authenticated PATCH contract', async () => {
+  let request;
+  globalThis.fetch = async (url, options) => {
+    if (url.endsWith('/auth/login')) {
+      return jsonResponse({
+        token: 'valid-token',
+        rol: 'ADMINISTRADOR'
+      });
+    }
+    request = { url, options };
+    return jsonResponse({ id: 3, disponible: false });
+  };
+
+  await apiService.login('admin@example.com', 'secret');
+  await apiService.cambiarDisponibilidadProducto(3, false);
+  assert.ok(request.url.endsWith('/productos/3/disponibilidad?disponible=false'));
+  assert.equal(request.options.method, 'PATCH');
+  assert.equal(request.options.headers.Authorization, 'Bearer valid-token');
+});
+
+test('sales summary requests the exact date URL with the Bearer token and returns all DTO fields', async () => {
+  let request;
+  globalThis.fetch = async (url, options) => {
+    if (url.endsWith('/auth/login')) {
+      return jsonResponse({ token: 'admin-token', rol: 'ADMINISTRADOR' });
+    }
+    request = { url, options };
+    return textResponse(JSON.stringify(resumenVentasEjemplo));
+  };
+
+  await apiService.login('admin@example.com', 'secret');
+  const resumen = await apiService.getResumenVentas('2026-11-17');
+
+  assert.equal(
+    request.url,
+    'https://easymenu-api-1nce.onrender.com/api/pagos/resumen?fecha=2026-11-17'
+  );
+  assert.equal(request.options.method, 'GET');
+  assert.equal(request.options.headers.Authorization, 'Bearer admin-token');
+  assert.deepEqual(resumen, resumenVentasEjemplo);
+  assert.deepEqual(Object.keys(resumen), [
+    'fecha',
+    'cantidadCobrosRegistrados',
+    'totalCobradoEfectivo',
+    'totalCobradoTarjeta',
+    'totalCobradoTransferencia',
+    'totalBrutoVentas',
+    'cantidadReembolsosRegistrados',
+    'totalReembolsos',
+    'totalNetoVentas'
+  ]);
+});
+
+test('sales summary preserves BigDecimal JSON digits and accepts a zero-sales day', async () => {
+  let body = JSON.stringify({
+    ...resumenVentasEjemplo,
+    cantidadCobrosRegistrados: 0,
+    totalCobradoEfectivo: 0,
+    totalCobradoTarjeta: 0,
+    totalCobradoTransferencia: 0,
+    totalBrutoVentas: 0,
+    cantidadReembolsosRegistrados: 0,
+    totalReembolsos: 0,
+    totalNetoVentas: 0
+  });
+  globalThis.fetch = async (url) => {
+    if (url.endsWith('/auth/login')) {
+      return jsonResponse({ token: 'admin-token', rol: 'ADMINISTRADOR' });
+    }
+    return textResponse(body);
+  };
+
+  await apiService.login('admin@example.com', 'secret');
+  const zeroSummary = await apiService.getResumenVentas('2026-11-17');
+  assert.equal(zeroSummary.cantidadCobrosRegistrados, 0);
+  assert.equal(zeroSummary.totalNetoVentas, '0');
+
+  body =
+    '{"fecha":"2026-11-17","cantidadCobrosRegistrados":9007199254740993,' +
+    '"totalCobradoEfectivo":9007199254740993.1234,"totalCobradoTarjeta":0,' +
+    '"totalCobradoTransferencia":0,"totalBrutoVentas":9007199254740993.1234,' +
+    '"cantidadReembolsosRegistrados":0,"totalReembolsos":0,' +
+    '"totalNetoVentas":9007199254740993.1234}';
+  const exact = await apiService.getResumenVentas('2026-11-17');
+  assert.equal(exact.cantidadCobrosRegistrados, '9007199254740993');
+  assert.equal(exact.totalCobradoEfectivo, '9007199254740993.1234');
+});
+
+test('sales summary rejects invalid calendar dates before making a request', async () => {
+  await autenticarAdminResumen();
+  let summaryRequests = 0;
+  globalThis.fetch = async () => {
+    summaryRequests += 1;
+    return textResponse(JSON.stringify(resumenVentasEjemplo));
+  };
+
+  for (const fecha of ['2026-02-29', '17-11-2026', '2026-13-01']) {
+    assert.throws(
+      () => apiService.getResumenVentas(fecha),
+      error => error instanceof ApiError && error.code === 'INVALID_DATE'
+    );
+    assert.equal(fechaValida(fecha), false);
+  }
+  assert.equal(summaryRequests, 0);
+  assert.equal(fechaValida('2024-02-29'), true);
+});
+
+test('sales summary reports 401 and 403 errors from the shared HTTP handler', async () => {
+  let status = 401;
+  globalThis.fetch = async (url) => url.endsWith('/auth/login')
+    ? jsonResponse({ token: 'admin-token', rol: 'ADMINISTRADOR' })
+    : textResponse('{}', status);
+  await apiService.login('admin@example.com', 'secret');
+
+  await assert.rejects(
+    apiService.getResumenVentas('2026-11-17'),
+    error => error instanceof ApiError && error.status === 401
+  );
+
+  status = 403;
+  await apiService.login('admin@example.com', 'secret');
+  await assert.rejects(
+    apiService.getResumenVentas('2026-11-17'),
+    error => error instanceof ApiError && error.status === 403
+  );
+});
+
+test('sales summary maps 404, 429 Retry-After, and 500 responses', async () => {
+  let status = 404;
+  globalThis.fetch = async (url) => url.endsWith('/auth/login')
+    ? jsonResponse({ token: 'admin-token', rol: 'ADMINISTRADOR' })
+    : textResponse('{}', status, status === 429 ? { 'Retry-After': '9' } : {});
+  await apiService.login('admin@example.com', 'secret');
+
+  await assert.rejects(
+    apiService.getResumenVentas('2026-11-17'),
+    error => error instanceof ApiError && error.status === 404
+  );
+  status = 429;
+  await assert.rejects(
+    apiService.getResumenVentas('2026-11-17'),
+    error =>
+      error instanceof ApiError &&
+      error.status === 429 &&
+      error.retryAfterMs === 9000
+  );
+  status = 500;
+  await assert.rejects(
+    apiService.getResumenVentas('2026-11-17'),
+    error => error instanceof ApiError && error.status === 500
+  );
+});
+
+test('sales summary maps connection failures to the shared connection error', async () => {
+  let summaryRequestCount = 0;
+  globalThis.fetch = async (url) => {
+    if (url.endsWith('/auth/login')) {
+      return jsonResponse({ token: 'admin-token', rol: 'ADMINISTRADOR' });
+    }
+    summaryRequestCount += 1;
+    throw new TypeError('Network unavailable');
+  };
+  await apiService.login('admin@example.com', 'secret');
+
+  await assert.rejects(
+    apiService.getResumenVentas('2026-11-17'),
+    error => error instanceof ApiError && error.code === 'CONNECTION_ERROR'
+  );
+  assert.equal(summaryRequestCount, 1);
+});
+
+test('sales summary rejects incomplete and malformed success responses', async () => {
+  let body = JSON.stringify({
+    ...resumenVentasEjemplo,
+    totalNetoVentas: undefined
+  });
+  globalThis.fetch = async (url) => url.endsWith('/auth/login')
+    ? jsonResponse({ token: 'admin-token', rol: 'ADMINISTRADOR' })
+    : textResponse(body);
+  await apiService.login('admin@example.com', 'secret');
+
+  await assert.rejects(
+    apiService.getResumenVentas('2026-11-17'),
+    error => error instanceof ApiError && error.code === 'INVALID_SALES_SUMMARY'
+  );
+  body = '{"fecha":';
+  await assert.rejects(
+    apiService.getResumenVentas('2026-11-17'),
+    error => error instanceof ApiError && error.code === 'INVALID_SUCCESS_RESPONSE'
+  );
+  body = JSON.stringify({
+    ...resumenVentasEjemplo,
+    totalNetoVentas: 'NaN'
+  });
+  await assert.rejects(
+    apiService.getResumenVentas('2026-11-17'),
+    error => error instanceof ApiError && error.code === 'INVALID_SALES_SUMMARY'
+  );
+});
+
+test('only an authenticated administrator can access the sales summary', async () => {
+  assert.equal(puedeConsultarResumenVentas('ADMINISTRADOR'), true);
+  assert.equal(puedeConsultarResumenVentas('CAJERO'), false);
+  assert.equal(puedeConsultarResumenVentas('COCINA'), false);
+  assert.equal(puedeConsultarResumenVentas(null), false);
+
+  let requests = 0;
+  let loginRole = 'CAJERO';
+  globalThis.fetch = async (url) => {
+    if (url.endsWith('/auth/login')) {
+      return jsonResponse({
+        token: 'staff-token',
+        rol: loginRole
+      });
+    }
+    requests += 1;
+    return textResponse(JSON.stringify(resumenVentasEjemplo));
+  };
+  await apiService.login('caja@example.com', 'secret');
+  assert.throws(
+    () => apiService.getResumenVentas('2026-11-17'),
+    error => error instanceof ApiError && error.status === 403
+  );
+  assert.equal(requests, 0);
+
+  await apiService.logout();
+  loginRole = 'COCINA';
+  await apiService.login('cocina@example.com', 'secret');
+  assert.throws(
+    () => apiService.getResumenVentas('2026-11-17'),
+    error => error instanceof ApiError && error.status === 403
+  );
+  assert.equal(requests, 0);
+
+  await apiService.logout();
+  await assert.rejects(
+    apiService.getResumenVentas('2026-11-17'),
+    error => error instanceof ApiError && error.code === 'AUTH_REQUIRED'
+  );
+  assert.equal(requests, 0);
+});
+
+test('sales summary money formatting avoids floating-point rounding and invalid display values', () => {
+  assert.equal(formatearImporte('9007199254740993.125'), '$9,007,199,254,740,993.13');
+  assert.equal(formatearImporte('0'), '$0.00');
+  assert.equal(formatearImporte('-12.345'), '-$12.35');
+  assert.equal(formatearImporte('not-a-number'), '—');
 });

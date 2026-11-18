@@ -17,6 +17,7 @@ import PedidosScreen from './components/PedidosScreen';
 import ClienteMenuScreen from './components/ClienteMenuScreen';
 import CarritoScreen from './components/CarritoScreen';
 import ConfirmarPedidoScreen from './components/ConfirmarPedidoScreen';
+import ResumenVentasScreen from './components/ResumenVentasScreen';
 
 import { apiService, ApiError } from './services/api';
 import { pedidosStorage } from './services/pedidosStorage';
@@ -48,9 +49,15 @@ export default function App() {
     useState('cargando');
   const [intentoPedidoPendiente, setIntentoPedidoPendiente] =
     useState(null);
+  const intentoPedidoPendienteRef = useRef(null);
   const [codigoConsulta, setCodigoConsulta] = useState('');
   const [buscandoCodigo, setBuscandoCodigo] = useState(false);
   const pedidoConsultaEnCurso = useRef(false);
+
+  const establecerIntentoPedidoPendiente = (intento) => {
+    intentoPedidoPendienteRef.current = intento;
+    setIntentoPedidoPendiente(intento);
+  };
 
   useEffect(() => {
     apiService.setAuthFailureHandler(() => {
@@ -92,7 +99,7 @@ export default function App() {
         const intento =
           await pedidosStorage.obtenerIntentoPedidoPendiente();
         if (intento) {
-          setIntentoPedidoPendiente(intento);
+          establecerIntentoPedidoPendiente(intento);
 
           if (intento.codigoCorto) {
             const codigo = normalizarCodigoPedido(
@@ -121,7 +128,7 @@ export default function App() {
           'Error cargando el intento pendiente de pedido:',
           error
         );
-        setIntentoPedidoPendiente({
+        establecerIntentoPedidoPendiente({
           estado: 'RESULTADO_DESCONOCIDO',
           codigoCorto: ''
         });
@@ -203,37 +210,75 @@ export default function App() {
     }
   };
 
-  const iniciarIntentoPedido = async () => {
+  const iniciarIntentoPedido = async (payload) => {
     if (estadoStorage !== 'listo') {
       throw new Error(
         'No se pudo verificar el almacenamiento local. No se enviará el pedido para evitar perder información.'
       );
     }
-    if (intentoPedidoPendiente) {
+    if (intentoPedidoPendienteRef.current) {
       throw new Error(
         'Hay un pedido anterior pendiente de verificación. Consulta con el personal antes de enviar otro.'
       );
     }
 
+    const payloadInmutable = JSON.parse(JSON.stringify(payload));
     const intento = {
       estado: 'EN_CURSO',
-      codigoCorto: ''
+      codigoCorto: '',
+      idempotencyKey: apiService.generarIdempotencyKey(),
+      payload: payloadInmutable
     };
     await pedidosStorage.guardarIntentoPedidoPendiente(intento);
-    setIntentoPedidoPendiente(intento);
+    establecerIntentoPedidoPendiente(intento);
+    return intento;
   };
 
-  const actualizarIntentoPedido = async (intento) => {
+  const prepararReintentoPedido = async () => {
+    const intento = intentoPedidoPendienteRef.current;
+    if (
+      !intento?.idempotencyKey ||
+      !intento?.payload
+    ) {
+      throw new Error(
+        'El intento anterior no tiene una clave y contenido recuperables. Confirma su estado con el personal antes de crear otro pedido.'
+      );
+    }
+
+    if (Number.isSafeInteger(intento.retryAt) && intento.retryAt > Date.now()) {
+      throw new ApiError(
+        'Espera el tiempo indicado por el servidor antes de reintentar.',
+        429,
+        'RETRY_AFTER',
+        intento.retryAt - Date.now()
+      );
+    }
+
+    const actualizado = {
+      ...intento,
+      estado: 'EN_CURSO'
+    };
+    await pedidosStorage.guardarIntentoPedidoPendiente(actualizado);
+    establecerIntentoPedidoPendiente(actualizado);
+    return actualizado;
+  };
+
+  const actualizarIntentoPedido = async (cambios) => {
+    const previo = intentoPedidoPendienteRef.current;
+    if (!previo) {
+      return false;
+    }
+    const intento = {
+      ...previo,
+      ...cambios
+    };
+
+    establecerIntentoPedidoPendiente(intento);
     try {
       await pedidosStorage.guardarIntentoPedidoPendiente(intento);
-      setIntentoPedidoPendiente(intento);
       return true;
     } catch (error) {
       console.log('Error guardando el intento pendiente:', error);
-      setIntentoPedidoPendiente({
-        ...intentoPedidoPendiente,
-        ...intento
-      });
       Alert.alert(
         'Pedido pendiente de verificación',
         'No se pudo guardar el estado del intento. No vuelvas a enviar el pedido; consulta con el personal.'
@@ -245,7 +290,7 @@ export default function App() {
   const resolverIntentoPedido = async () => {
     try {
       await pedidosStorage.limpiarIntentoPedidoPendiente();
-      setIntentoPedidoPendiente(null);
+      establecerIntentoPedidoPendiente(null);
       return true;
     } catch (error) {
       console.log('Error resolviendo el intento pendiente:', error);
@@ -560,6 +605,7 @@ export default function App() {
         carrito={carrito}
         setCarrito={setCarrito}
         pedidosCliente={pedidosCliente}
+        intentoPedidoPendiente={intentoPedidoPendiente}
 
         onBack={() =>
           setScreen('bienvenida')
@@ -571,6 +617,10 @@ export default function App() {
 
         onViewOrders={() =>
           setScreen('misPedidos')
+        }
+
+        onReanudarPedidoPendiente={() =>
+          setScreen('confirmarPedido')
         }
       />
     );
@@ -612,17 +662,22 @@ export default function App() {
     return (
       <ConfirmarPedidoScreen
         carrito={carrito}
-        pedidoPendienteVerificacion={Boolean(intentoPedidoPendiente)}
-
+        intentoPendiente={intentoPedidoPendiente}
         onIniciarPedido={iniciarIntentoPedido}
+        onPrepararReintento={prepararReintentoPedido}
 
-        onResultadoPedidoDesconocido={(error) =>
-          actualizarIntentoPedido({
-            estado: 'RESULTADO_DESCONOCIDO',
-            codigoCorto: '',
+        onResultadoPedidoDesconocido={(error) => {
+          const es429 = error?.status === 429;
+          return actualizarIntentoPedido({
+            estado: es429
+              ? 'ESPERANDO_REINTENTO'
+              : 'RESULTADO_DESCONOCIDO',
+            retryAt: es429 && Number.isFinite(error?.retryAfterMs)
+              ? Date.now() + error.retryAfterMs
+              : undefined,
             error: error?.code || ''
-          })
-        }
+          });
+        }}
 
         onPedidoRechazado={resolverIntentoPedido}
 
@@ -665,7 +720,8 @@ export default function App() {
 
           await actualizarIntentoPedido({
             estado: 'ACEPTADO_CON_CODIGO',
-            codigoCorto: codigoPedido
+            codigoCorto: codigoPedido,
+            retryAt: undefined
           });
           const historialGuardado =
             await actualizarPedidoEnLista(pedidoSeguimiento);
@@ -1021,6 +1077,15 @@ export default function App() {
     );
   }
 
+  if (screen === 'resumenVentas') {
+    return (
+      <ResumenVentasScreen
+        rol={session?.rol}
+        onBack={() => setScreen(session ? 'dashboard' : 'login')}
+      />
+    );
+  }
+
   // =========================
   // DASHBOARD PERSONAL
   // =========================
@@ -1253,10 +1318,10 @@ export default function App() {
 
           </TouchableOpacity>
 
-          <View
-            style={
-              styles.dashboardCardDisabled
-            }
+          <TouchableOpacity
+            style={styles.dashboardCard}
+            activeOpacity={0.85}
+            onPress={() => setScreen('resumenVentas')}
           >
 
             <View
@@ -1292,12 +1357,13 @@ export default function App() {
                   styles.dashboardCardText
                 }
               >
-                Próximamente agregaremos el resumen diario de ventas.
+                Consultar cobros, reembolsos y ventas netas por fecha.
               </Text>
 
             </View>
 
-          </View>
+            <Text style={styles.dashboardArrow}>›</Text>
+          </TouchableOpacity>
 
         </View>
       )}

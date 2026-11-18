@@ -46,9 +46,11 @@ export default function ClienteMenuScreen({
   carrito,
   setCarrito,
   pedidosCliente,
+  intentoPedidoPendiente,
   onBack,
   onOpenCart,
-  onViewOrders
+  onViewOrders,
+  onReanudarPedidoPendiente
 }) {
   const [productos, setProductos] = useState([]);
   const [busqueda, setBusqueda] = useState('');
@@ -253,6 +255,21 @@ export default function ClienteMenuScreen({
         </TouchableOpacity>
       )}
 
+      {intentoPedidoPendiente && (
+        <TouchableOpacity
+          style={styles.pendingOrderButton}
+          activeOpacity={0.85}
+          onPress={onReanudarPedidoPendiente}
+        >
+          <Text style={styles.pendingOrderTitle}>
+            ⚠️ Pedido pendiente de verificación
+          </Text>
+          <Text style={styles.pendingOrderText}>
+            Revisa o reintenta la misma operación; no se creará un pedido nuevo.
+          </Text>
+        </TouchableOpacity>
+      )}
+
       <TextInput
         style={styles.search}
         placeholder="Buscar producto..."
@@ -444,6 +461,27 @@ const styles = StyleSheet.create({
     color: '#FF7A00',
     fontSize: 32,
     fontWeight: 'bold'
+  },
+
+  pendingOrderButton: {
+    backgroundColor: '#FFF0D9',
+    borderRadius: 14,
+    paddingHorizontal: 16,
+    paddingVertical: 13,
+    marginBottom: 15
+  },
+
+  pendingOrderTitle: {
+    color: '#8A4B08',
+    fontSize: 14,
+    fontWeight: 'bold',
+    marginBottom: 4
+  },
+
+  pendingOrderText: {
+    color: '#75552E',
+    fontSize: 12,
+    lineHeight: 18
   },
 
   search: {

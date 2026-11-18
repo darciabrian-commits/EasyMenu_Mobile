@@ -27,6 +27,10 @@ import {
 } from '../services/api';
 import { pedidosStorage } from '../services/pedidosStorage';
 import { adquirirBloqueo } from '../services/pedidoUtils';
+import {
+  normalizarPago,
+  resolverPagoNoEncontrado
+} from '../services/pagoUtils';
 
 export default function PedidosScreen({
   onBack,
@@ -54,43 +58,141 @@ export default function PedidosScreen({
   const pagosPendientesRef = useRef(new Set());
   const [estadoPagosPendientes, setEstadoPagosPendientes] =
     useState('cargando');
+  const [pagosPorPedido, setPagosPorPedido] = useState({});
+  const retryAtPagosRef = useRef({});
+  const [retryAtPagos, setRetryAtPagos] = useState({});
+  const [ahora, setAhora] = useState(Date.now());
 
-  const reconciliarPagosPendientes = async (
-    lista,
-    mostrarConfirmacion = true
-  ) => {
-    for (const pedidoId of [...pagosPendientesRef.current]) {
-      const pedido = lista.find(
-        item => Number(item.id) === pedidoId
+  useEffect(() => {
+    if (
+      !Object.values(retryAtPagos).some(
+        retryAt => Number.isSafeInteger(retryAt) && retryAt > Date.now()
+      )
+    ) {
+      return undefined;
+    }
+
+    const timer = setInterval(() => setAhora(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [retryAtPagos]);
+
+  const quitarPagoPendiente = async (pedidoId) => {
+    try {
+      await pedidosStorage.limpiarPagoPendienteVerificacion(pedidoId);
+      pagosPendientesRef.current.delete(pedidoId);
+      setPagosPendientesVerificacion([...pagosPendientesRef.current]);
+      return true;
+    } catch (error) {
+      console.log('Error actualizando pago pendiente:', error);
+      Alert.alert(
+        'Verificación local pendiente',
+        'El servidor respondió, pero no se pudo actualizar el registro local. No intentes otro cobro.'
       );
-      if (!pedido || pedido.estado === 'PENDIENTE_PAGO') {
-        continue;
+      return false;
+    }
+  };
+
+  const reconciliarPagoPedido = async (
+    pedidoId,
+    pedidosAutenticados = null,
+    conservarSiNoRegistrado = false
+  ) => {
+    try {
+      const respuesta = await apiService.getPagoPorPedido(pedidoId);
+      const pago = normalizarPago(respuesta, pedidoId);
+      if (!pago) {
+        throw new ApiError(
+          'La API devolvió un pago incompleto o no válido.',
+          null,
+          'INVALID_PAYMENT_RESPONSE'
+        );
       }
 
+      setPagosPorPedido(actual => ({
+        ...actual,
+        [pedidoId]: pago
+      }));
+
       try {
-        await pedidosStorage.limpiarPagoPendienteVerificacion(
-          pedidoId
-        );
-        pagosPendientesRef.current.delete(pedidoId);
-        setPagosPendientesVerificacion(
-          [...pagosPendientesRef.current]
-        );
-        if (mostrarConfirmacion) {
+        await pedidosStorage.limpiarRetryAtPago(pedidoId);
+        const tiempos = { ...retryAtPagosRef.current };
+        delete tiempos[pedidoId];
+        retryAtPagosRef.current = tiempos;
+        setRetryAtPagos(tiempos);
+      } catch (error) {
+        console.log('Error limpiando Retry-After resuelto:', error);
+      }
+
+      if (pagosPendientesRef.current.has(pedidoId)) {
+        await quitarPagoPendiente(pedidoId);
+      }
+      return { tipo: 'pago', pago };
+    } catch (error) {
+      if (error?.status !== 404) {
+        throw error;
+      }
+    }
+
+    const data = pedidosAutenticados || await apiService.getPedidos();
+    if (!Array.isArray(data)) {
+      throw new ApiError(
+        'La API devolvió una lista de pedidos no válida.',
+        null,
+        'INVALID_ORDERS_RESPONSE'
+      );
+    }
+    const lista = data.filter(
+      pedido =>
+        pedido &&
+        typeof pedido === 'object' &&
+        !Array.isArray(pedido)
+    );
+    setPedidos(lista);
+    const resultadoNoEncontrado = resolverPagoNoEncontrado(
+      lista,
+      pedidoId
+    );
+    const pedido = resultadoNoEncontrado.pedido;
+
+    if (resultadoNoEncontrado.tipo === 'sin_pago') {
+      setPagosPorPedido(actual => ({
+        ...actual,
+        [pedidoId]: { pedidoId, estado: 'SIN_REGISTRO' }
+      }));
+
+      if (
+        pagosPendientesRef.current.has(pedidoId) &&
+        !conservarSiNoRegistrado
+      ) {
+        const quitado = await quitarPagoPendiente(pedidoId);
+        if (!quitado) {
+          return { tipo: 'inconcluso', pedido };
+        }
+      }
+      return {
+        tipo: conservarSiNoRegistrado ? 'inconcluso' : 'sin_pago',
+        pedido
+      };
+    }
+
+    return {
+      tipo: 'inconcluso',
+      pedido
+    };
+  };
+
+  const reconciliarPagosPendientes = async (lista) => {
+    for (const pedidoId of [...pagosPendientesRef.current]) {
+      try {
+        const resultado = await reconciliarPagoPedido(pedidoId, lista);
+        if (resultado.tipo === 'inconcluso') {
           Alert.alert(
-            pedido.estado === 'RECIBIDO'
-              ? 'Pago confirmado'
-              : 'Estado confirmado',
-            pedido.estado === 'RECIBIDO'
-              ? `El servidor confirma que el pedido #${pedidoId} fue recibido.`
-              : `El servidor confirma el estado ${formatearEstado(pedido.estado)} del pedido #${pedidoId}.`
+            'Cobro pendiente de verificación',
+            `No se pudo confirmar un registro de Pago para el pedido #${pedidoId}. El bloqueo permanece activo.`
           );
         }
       } catch (error) {
-        console.log('Error actualizando pago pendiente:', error);
-        Alert.alert(
-          'Verificación local pendiente',
-          `El servidor muestra ${formatearEstado(pedido.estado)}, pero no se pudo actualizar el registro local. No intentes otro cobro.`
-        );
+        console.log('Error reconciliando pago pendiente:', error);
       }
     }
   };
@@ -133,7 +235,12 @@ export default function PedidosScreen({
       await pedidosStorage.limpiarPagoPendienteVerificacion(
         pedidoId
       );
+      await pedidosStorage.limpiarRetryAtPago(pedidoId);
       pagosPendientesRef.current.delete(pedidoId);
+      const tiempos = { ...retryAtPagosRef.current };
+      delete tiempos[pedidoId];
+      retryAtPagosRef.current = tiempos;
+      setRetryAtPagos(tiempos);
       setPagosPendientesVerificacion(
         [...pagosPendientesRef.current]
       );
@@ -148,40 +255,34 @@ export default function PedidosScreen({
     }
   };
 
-  const verificarPagoPendiente = async (pedidoId) => {
+  const verificarPagoPendiente = async (
+    pedidoId,
+    conservarSiNoRegistrado = false
+  ) => {
     try {
-      const data = await apiService.getPedidos();
-      if (!Array.isArray(data)) {
-        throw new Error(
-          'La API devolvió una lista de pedidos no válida.'
-        );
-      }
-
-      const lista = data.filter(
-        pedido =>
-          pedido &&
-          typeof pedido === 'object' &&
-          !Array.isArray(pedido)
+      const resultado = await reconciliarPagoPedido(
+        pedidoId,
+        null,
+        conservarSiNoRegistrado
       );
-      setPedidos(lista);
-      await reconciliarPagosPendientes(lista);
-
-      const actualizado = lista.find(
-        pedido => Number(pedido.id) === pedidoId
-      );
-      if (
-        actualizado &&
-        actualizado.estado === 'PENDIENTE_PAGO' &&
-        pagosPendientesRef.current.has(pedidoId)
-      ) {
+      if (resultado.tipo === 'pago') {
         Alert.alert(
-          'Cobro aún no confirmado',
-          'El pedido sigue pendiente según el servidor, pero el resultado del intento anterior continúa sin determinar. Consulta con el personal antes de intentar otro cobro.'
+          resultado.pago.estado === 'REEMBOLSADO'
+            ? 'Pago reembolsado'
+            : resultado.pago.estado === 'COMPLETADO'
+              ? 'Pago confirmado'
+              : 'Pago cancelado',
+          `El pago del pedido #${pedidoId} figura como ${formatearEstadoPago(resultado.pago.estado)}.`
         );
-      } else if (!actualizado) {
+      } else if (resultado.tipo === 'sin_pago') {
         Alert.alert(
-          'No se pudo verificar el cobro',
-          'El pedido no aparece en la lista autenticada. Consulta con el personal antes de intentar otro cobro.'
+          'Sin pago registrado',
+          'La consulta de Pago devolvió 404 y la consulta autenticada confirma que el pedido sigue pendiente de pago. Puedes iniciar un nuevo cobro manual.'
+        );
+      } else {
+        Alert.alert(
+          'No se pudo confirmar el cobro',
+          'El resultado sigue siendo ambiguo. El bloqueo permanece activo; consulta con el personal.'
         );
       }
     } catch (error) {
@@ -286,8 +387,11 @@ export default function PedidosScreen({
       try {
         const ids =
           await pedidosStorage.obtenerPagosPendientesVerificacion();
+        const retryAt = await pedidosStorage.obtenerRetryAtPagos();
         pagosPendientesRef.current = new Set(ids);
+        retryAtPagosRef.current = retryAt;
         setPagosPendientesVerificacion(ids);
+        setRetryAtPagos(retryAt);
         setEstadoPagosPendientes('listo');
 
         if (ids.length > 0) {
@@ -472,6 +576,12 @@ export default function PedidosScreen({
       }
 
       setPedidoBuscado(pedidoAutenticado);
+      if (Number.isSafeInteger(Number(pedidoAutenticado.id))) {
+        await reconciliarPagoPedido(
+          Number(pedidoAutenticado.id),
+          lista
+        );
+      }
 
     } catch (error) {
       const status =
@@ -538,6 +648,26 @@ export default function PedidosScreen({
       Alert.alert(
         'No se puede cobrar',
         'Este pedido ya no está pendiente de pago.'
+      );
+      return;
+    }
+
+    const retryAt = retryAtPagosRef.current[Number(pedido.id)];
+    if (Number.isSafeInteger(retryAt) && retryAt > Date.now()) {
+      Alert.alert(
+        'Espera antes de cobrar',
+        `El servidor indicó esperar ${Math.ceil((retryAt - Date.now()) / 1000)} segundos antes de otra solicitud.`
+      );
+      return;
+    }
+
+    const pagoExistente = pagosPorPedido[Number(pedido.id)];
+    if (pagoExistente && pagoExistente.estado !== 'SIN_REGISTRO') {
+      Alert.alert(
+        pagoExistente.estado === 'REEMBOLSADO'
+          ? 'Pago reembolsado'
+          : 'Pago ya registrado',
+        `El Pago figura como ${formatearEstadoPago(pagoExistente.estado)}. No se iniciará otro cobro.`
       );
       return;
     }
@@ -617,6 +747,12 @@ export default function PedidosScreen({
         return;
       }
 
+      await pedidosStorage.limpiarRetryAtPago(pedidoId);
+      const tiempos = { ...retryAtPagosRef.current };
+      delete tiempos[pedidoId];
+      retryAtPagosRef.current = tiempos;
+      setRetryAtPagos(tiempos);
+
       const solicitudCobro = apiService.cobrarPedido(
         pedidoId,
         metodoPago,
@@ -625,65 +761,39 @@ export default function PedidosScreen({
       solicitudEnviada = true;
       await solicitudCobro;
       respuestaCobroExitosa = true;
-
-      const pedidosActualizados = await apiService.getPedidos();
-
-      if (!Array.isArray(pedidosActualizados)) {
-        throw new Error(
-          'La API devolvió una lista de pedidos no válida.'
-        );
-      }
-
-      const lista = pedidosActualizados.filter(
-        pedido =>
-          pedido &&
-          typeof pedido === 'object' &&
-          !Array.isArray(pedido)
-      );
-      setPedidos(lista);
-
-      const pedidoActualizado = lista.find(
-        pedido => Number(pedido.id) === pedidoId
-      );
-
-      if (
-        !pedidoActualizado ||
-        pedidoActualizado.estado === 'PENDIENTE_PAGO'
-      ) {
-        await guardarPagoPendiente(pedidoId);
-        setPedidoParaCobrar(null);
-        Alert.alert(
-          'Cobro pendiente de verificación',
-          'El servidor no confirma un cambio de estado. No intentes otro cobro; consulta con el personal antes de continuar.'
-        );
-        return;
-      }
-
       setPedidoParaCobrar(null);
-      if (rol === 'CAJERO') {
-        setPedidoBuscado(pedidoActualizado);
-      }
-      await reconciliarPagosPendientes(lista, false);
-      Alert.alert(
-        pedidoActualizado.estado === 'RECIBIDO'
-          ? 'Pago confirmado'
-          : 'Estado confirmado',
-        `El servidor confirma el estado ${formatearEstado(
-          pedidoActualizado.estado
-        )} del pedido.`
-      );
+      await verificarPagoPendiente(pedidoId, true);
     } catch (error) {
       const rechazoHttp =
         !respuestaCobroExitosa &&
         Number.isInteger(error?.status) &&
-        error.status >= 400 &&
-        error.status < 500 &&
-        error.status !== 409;
+        [400, 401, 403].includes(error.status);
 
       if (solicitudEnviada && !rechazoHttp) {
         await guardarPagoPendiente(pedidoId);
         setPedidoParaCobrar(null);
-        await verificarPagoPendiente(pedidoId);
+        if (error?.status === 429 && Number.isSafeInteger(error.retryAfterMs)) {
+          const retryAt = Date.now() + error.retryAfterMs;
+          try {
+            await pedidosStorage.guardarRetryAtPago(pedidoId, retryAt);
+            const tiempos = {
+              ...retryAtPagosRef.current,
+              [pedidoId]: retryAt
+            };
+            retryAtPagosRef.current = tiempos;
+            setRetryAtPagos(tiempos);
+          } catch (storageError) {
+            console.log('Error guardando Retry-After del pago:', storageError);
+            Alert.alert(
+              'No se pudo guardar el tiempo de espera',
+              'El cobro permanece bloqueado. Verifica su estado con el personal antes de intentar otra vez.'
+            );
+          }
+        }
+        await verificarPagoPendiente(
+          pedidoId,
+          error?.status === 429
+        );
       } else if (rechazoHttp) {
         await resolverPagoRechazado(pedidoId);
         const mensaje =
@@ -747,6 +857,16 @@ export default function PedidosScreen({
       REEMBOLSADO:
         'Reembolsado'
 
+    };
+
+    const formatearEstadoPago = (estado) => {
+      const estados = {
+        COMPLETADO: 'Completado',
+        REEMBOLSADO: 'Reembolsado',
+        CANCELADO: 'Cancelado',
+        SIN_REGISTRO: 'Sin pago registrado'
+      };
+      return estados[estado] || 'No disponible';
     };
 
     return estados[estado] || estado;
@@ -899,9 +1019,14 @@ export default function PedidosScreen({
   };
 
   const renderAvisosPagosPendientes = () => {
+    const esperasActivas = Object.entries(retryAtPagos)
+      .filter(([, retryAt]) =>
+        Number.isSafeInteger(retryAt) && retryAt > ahora
+      );
     if (
       !puedeCobrar(rol) ||
-      pagosPendientesVerificacion.length === 0
+      (pagosPendientesVerificacion.length === 0 &&
+        esperasActivas.length === 0)
     ) {
       return null;
     }
@@ -922,6 +1047,11 @@ export default function PedidosScreen({
               Verificar pedido #{pedidoId}
             </Text>
           </TouchableOpacity>
+        ))}
+        {esperasActivas.map(([pedidoId, retryAt]) => (
+            <Text key={`retry-${pedidoId}`} style={styles.pendingPaymentText}>
+              Pedido #{pedidoId}: espera {Math.ceil((retryAt - ahora) / 1000)} s antes de otra solicitud.
+            </Text>
         ))}
       </View>
     );
@@ -1055,6 +1185,19 @@ export default function PedidosScreen({
             ? `$${Number(pedido.total).toFixed(2)}`
             : 'No disponible'}
         </Text>
+
+        {pagosPorPedido[Number(pedido.id)] && (
+          <Text style={styles.paymentStatus}>
+            Pago: {formatearEstadoPago(
+              pagosPorPedido[Number(pedido.id)].estado
+            )}
+            {Number.isFinite(
+              pagosPorPedido[Number(pedido.id)].montoTotal
+            )
+              ? ` · $${pagosPorPedido[Number(pedido.id)].montoTotal.toFixed(2)}`
+              : ''}
+          </Text>
+        )}
 
         {/* ======================
             COCINA
@@ -1534,6 +1677,14 @@ export default function PedidosScreen({
                 0
               ).toFixed(2)}
             </Text>
+
+            {pagosPorPedido[Number(pedidoBuscado.id)] && (
+              <Text style={styles.paymentStatus}>
+                Pago: {formatearEstadoPago(
+                  pagosPorPedido[Number(pedidoBuscado.id)].estado
+                )}
+              </Text>
+            )}
 
             {pedidoBuscado.estado ===
               'PENDIENTE_PAGO' &&
@@ -2130,6 +2281,13 @@ const styles = StyleSheet.create({
     fontSize: 22,
     fontWeight: 'bold',
     marginTop: 10
+  },
+
+  paymentStatus: {
+    color: '#155724',
+    fontSize: 13,
+    fontWeight: '600',
+    marginTop: 8
   },
 
   infoMessage: {

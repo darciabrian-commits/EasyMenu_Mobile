@@ -1,5 +1,12 @@
 # Sample Snack app
 
+## API endpoint
+
+The app uses the production Render API URL by default. To point a local Expo
+build at a test API, set `EXPO_PUBLIC_API_BASE_URL` to the API base URL,
+including `/api` (for example, `http://localhost:8080/api`). Do not use
+production for tests that create orders or payments.
+
 Open the `App.js` file to start writing some code. You can preview the changes directly on your phone or tablet by scanning the **QR code** or use the iOS or Android emulators. When you're done, click **Save** and share the link!
 
 When you're ready to see everything that Expo provides (or if you want to use your own editor) you can **Download** your project and use it with [expo cli](https://docs.expo.dev/get-started/installation/#expo-cli)).
