@@ -28,6 +28,7 @@ import {
 import { pedidosStorage } from '../services/pedidosStorage';
 import { adquirirBloqueo } from '../services/pedidoUtils';
 import {
+  formatearEstadoPago,
   normalizarPago,
   resolverPagoNoEncontrado
 } from '../services/pagoUtils';
@@ -857,16 +858,6 @@ export default function PedidosScreen({
       REEMBOLSADO:
         'Reembolsado'
 
-    };
-
-    const formatearEstadoPago = (estado) => {
-      const estados = {
-        COMPLETADO: 'Completado',
-        REEMBOLSADO: 'Reembolsado',
-        CANCELADO: 'Cancelado',
-        SIN_REGISTRO: 'Sin pago registrado'
-      };
-      return estados[estado] || 'No disponible';
     };
 
     return estados[estado] || estado;

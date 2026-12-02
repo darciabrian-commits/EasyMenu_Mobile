@@ -5,14 +5,40 @@ export const normalizarCodigoPedido = (codigo) => {
 
   const codigoNormalizado = codigo.trim().toUpperCase();
 
-  return /^[A-Z0-9]{6}(?:[A-Z0-9]{4})?$/.test(codigoNormalizado)
+  return /^(?:[0-9A-F]{6}|[0-9A-HJKMNP-TV-Z]{10})$/.test(codigoNormalizado)
     ? codigoNormalizado
     : null;
 };
 
+
+const ETIQUETAS_ESTADO_PEDIDO = {
+  PENDIENTE: 'Pendiente',
+  PENDIENTE_PAGO: 'Pendiente de pago',
+  RECIBIDO: 'Recibido',
+  EN_PREPARACION: 'En preparación',
+  LISTO: 'Listo para recoger',
+  ENTREGADO: 'Entregado',
+  PENDIENTE_REEMBOLSO: 'Reembolso pendiente',
+  REEMBOLSADO: 'Reembolsado',
+  CANCELADO: 'Cancelado',
+  EXPIRADO: 'Expirado'
+};
+
+export const formatearEstadoPedido = (estado) => {
+  if (typeof estado !== 'string' || !estado.trim()) {
+    return 'No disponible';
+  }
+  return ETIQUETAS_ESTADO_PEDIDO[estado] || estado;
+};
 export const uuidV4Valido = (value) =>
   typeof value === 'string' &&
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
+
+export const esRechazoDefinitivoPedido = (status) =>
+  Number.isInteger(status) &&
+  status >= 400 &&
+  status < 500 &&
+  ![408, 409, 429].includes(status);
 
 export const precioValido = (precio) => {
   if (

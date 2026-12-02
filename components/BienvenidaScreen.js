@@ -1,3 +1,4 @@
+
 import React from 'react';
 import {
   StyleSheet,
@@ -9,10 +10,7 @@ import {
 
 import { StatusBar } from 'expo-status-bar';
 
-export default function BienvenidaScreen({
-  onClient,
-  onStaff
-}) {
+export default function BienvenidaScreen({ onClient }) {
   return (
     <View style={styles.container}>
       <StatusBar style="dark" />
@@ -30,8 +28,8 @@ export default function BienvenidaScreen({
       </Text>
 
       <Text style={styles.subtitle}>
-        Consulta el menú, realiza tu pedido o accede
-        al sistema como personal.
+        Consulta nuestro menú, elige tus productos
+        y realiza tu pedido de forma fácil y rápida.
       </Text>
 
       <View style={styles.features}>
@@ -45,14 +43,14 @@ export default function BienvenidaScreen({
         <View style={styles.feature}>
           <Text style={styles.featureIcon}>🛒</Text>
           <Text style={styles.featureText}>
-            Pedido
+            Carrito
           </Text>
         </View>
 
         <View style={styles.feature}>
-          <Text style={styles.featureIcon}>⚡</Text>
+          <Text style={styles.featureIcon}>📦</Text>
           <Text style={styles.featureText}>
-            Fácil y rápido
+            Seguimiento
           </Text>
         </View>
       </View>
@@ -63,22 +61,12 @@ export default function BienvenidaScreen({
         onPress={onClient}
       >
         <Text style={styles.buttonText}>
-          Hacer un pedido
-        </Text>
-      </TouchableOpacity>
-
-      <TouchableOpacity
-        style={styles.staffButton}
-        activeOpacity={0.85}
-        onPress={onStaff}
-      >
-        <Text style={styles.buttonText}>
-          Acceso del personal
+          Ver menú y hacer un pedido
         </Text>
       </TouchableOpacity>
 
       <Text style={styles.footer}>
-        EasyMenu · Sistema de gestión
+        EasyMenu · Tu pedido, fácil y rápido
       </Text>
     </View>
   );
@@ -152,22 +140,14 @@ const styles = StyleSheet.create({
     paddingVertical: 17,
     borderRadius: 14,
     alignItems: 'center',
-    elevation: 3,
-    marginBottom: 12
-  },
-
-  staffButton: {
-    backgroundColor: '#222',
-    paddingVertical: 17,
-    borderRadius: 14,
-    alignItems: 'center',
     elevation: 3
   },
 
   buttonText: {
     color: '#fff',
     fontSize: 17,
-    fontWeight: 'bold'
+    fontWeight: 'bold',
+    textAlign: 'center'
   },
 
   footer: {

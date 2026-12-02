@@ -36,14 +36,19 @@ const apiModule = await import(
 const {
   apiService,
   ApiError,
+  construirUrlApi,
   puedeCobrar,
   puedeConsultarResumenVentas,
+  resolverBaseUrlApi,
   validarMontoRecibido
 } = apiModule;
 const utilsModule = await import(utilsUrl);
 const {
   crearItemsPedido,
   adquirirBloqueo,
+  esRechazoDefinitivoPedido,
+  normalizarCodigoPedido,
+  formatearEstadoPedido,
   normalizarHistorialPedidos,
   normalizarPedidoPublico,
   precioValido,
@@ -55,6 +60,7 @@ const pagoUtilsSource = await readFile(
 );
 const pagoUtilsUrl = `data:text/javascript;base64,${Buffer.from(pagoUtilsSource).toString('base64')}`;
 const {
+  formatearEstadoPago,
   normalizarPago,
   resolverPagoNoEncontrado
 } = await import(pagoUtilsUrl);
@@ -65,6 +71,56 @@ const {
 
 const originalFetch = globalThis.fetch;
 const idempotencyKey = '123e4567-e89b-42d3-a456-426614174000';
+
+test('API base URL requires HTTPS in production and rejects unsafe configuration', () => {
+  assert.equal(
+    resolverBaseUrlApi(undefined, true),
+    'https://easymenu-api-1nce.onrender.com/api'
+  );
+  assert.equal(
+    resolverBaseUrlApi(' http://localhost:8080/api/ ', false),
+    'http://localhost:8080/api'
+  );
+  assert.equal(
+    resolverBaseUrlApi('https://api.example.test/api', true),
+    'https://api.example.test/api'
+  );
+  assert.throws(
+    () => resolverBaseUrlApi('http://api.example.test/api', true),
+    /HTTPS en producción/
+  );
+
+  for (const url of [
+    'ftp://api.example.test/api',
+    'https://user:password@api.example.test/api',
+    'https://api.example.test/api?token=value',
+    'https://api.example.test/api#fragment',
+    'https://api.example.test/v1'
+  ]) {
+    assert.throws(() => resolverBaseUrlApi(url, true));
+  }
+});
+
+test('API request URLs stay within the configured origin and /api prefix', () => {
+  const baseUrl = 'https://api.example.test/api';
+  assert.equal(
+    construirUrlApi('/pedidos/codigo/A8301F', baseUrl),
+    'https://api.example.test/api/pedidos/codigo/A8301F'
+  );
+
+  for (const path of [
+    '//api.example.test/other',
+    '/../other',
+    'https://api.example.test/api/pedidos',
+    '/pedidos/%2f..',
+    '/pedidos#fragment'
+  ]) {
+    assert.throws(
+      () => construirUrlApi(path, baseUrl),
+      error => error instanceof ApiError && error.code === 'INVALID_API_PATH'
+    );
+  }
+});
 
 const jsonResponse = (body, status = 200, headers = {}) => ({
   ok: status >= 200 && status < 300,
@@ -360,6 +416,35 @@ test('public order lookup accepts six- and ten-character codes', async () => {
   assert.equal(newCodeResponse.codigoCorto, null);
 });
 
+test('order code normalization follows historical and current backend alphabets', () => {
+  assert.equal(normalizarCodigoPedido(' a0b1c2 '), 'A0B1C2');
+  assert.equal(normalizarCodigoPedido(' 01arz3ndek '), '01ARZ3NDEK');
+  assert.equal(normalizarCodigoPedido('12345G'), null);
+  assert.equal(normalizarCodigoPedido('01AIOU1234'), null);
+  assert.equal(normalizarCodigoPedido('AB12CD3456X'), null);
+});
+
+test('customer-facing order states cover the backend enum', () => {
+  const states = {
+    PENDIENTE: 'Pendiente',
+    PENDIENTE_PAGO: 'Pendiente de pago',
+    RECIBIDO: 'Recibido',
+    EN_PREPARACION: 'En preparación',
+    LISTO: 'Listo para recoger',
+    ENTREGADO: 'Entregado',
+    PENDIENTE_REEMBOLSO: 'Reembolso pendiente',
+    REEMBOLSADO: 'Reembolsado',
+    CANCELADO: 'Cancelado',
+    EXPIRADO: 'Expirado'
+  };
+
+  for (const [state, label] of Object.entries(states)) {
+    assert.equal(formatearEstadoPedido(state), label);
+  }
+  assert.equal(formatearEstadoPedido('FUTURO'), 'FUTURO');
+  assert.equal(formatearEstadoPedido(null), 'No disponible');
+});
+
 test('invalid order codes are rejected before making a request', async () => {
   let requestCount = 0;
   globalThis.fetch = async () => {
@@ -367,7 +452,14 @@ test('invalid order codes are rejected before making a request', async () => {
     return jsonResponse({});
   };
 
-  for (const code of ['', 'ABC1234', 'AB-123', 'ABCDEFGHIJK']) {
+  for (const code of [
+    '',
+    'ABC1234',
+    'AB-123',
+    '12345G',
+    '01AIOU1234',
+    'ABCDEFGHIJK'
+  ]) {
     assert.throws(
       () => apiService.getPedidoPorCodigo(code),
       error =>
@@ -414,6 +506,15 @@ test('HTTP errors distinguish validation, authentication, authorization, conflic
         error.code === `HTTP_${status}` &&
         message.test(error.message)
     );
+  }
+});
+
+test('ambiguous order responses keep the idempotent attempt unresolved', () => {
+  for (const status of [408, 409, 429, 500, null]) {
+    assert.equal(esRechazoDefinitivoPedido(status), false);
+  }
+  for (const status of [400, 401, 403, 404, 422]) {
+    assert.equal(esRechazoDefinitivoPedido(status), true);
   }
 });
 
@@ -867,6 +968,14 @@ test('payment lookup validates IDs and surfaces 404 without treating it as permi
     ).tipo,
     'inconcluso'
   );
+});
+
+test('payment status formatter is available for every screen usage', () => {
+  assert.equal(formatearEstadoPago('COMPLETADO'), 'Completado');
+  assert.equal(formatearEstadoPago('REEMBOLSADO'), 'Reembolsado');
+  assert.equal(formatearEstadoPago('CANCELADO'), 'Cancelado');
+  assert.equal(formatearEstadoPago('SIN_REGISTRO'), 'Sin pago registrado');
+  assert.equal(formatearEstadoPago('UNKNOWN'), 'No disponible');
 });
 
 test('payment DTO normalizer recognizes completed and refunded states only', () => {

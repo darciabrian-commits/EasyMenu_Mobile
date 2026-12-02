@@ -14,6 +14,7 @@ import { apiService } from '../services/api';
 import {
   adquirirBloqueo,
   crearItemsPedido,
+  esRechazoDefinitivoPedido,
   precioValido,
   validarCarrito,
   uuidV4Valido
@@ -158,21 +159,13 @@ export default function ConfirmarPedidoScreen({
 
       await onPedidoCreado(respuesta);
     } catch (error) {
-      console.log(error);
-
       if (!solicitudEnviada) {
         Alert.alert(
           'No se envió el pedido',
           error?.message ||
             'No fue posible preparar un registro seguro del intento.'
         );
-      } else if (
-        Number.isInteger(error?.status) &&
-        error.status >= 400 &&
-        error.status < 500 &&
-        error.status !== 409 &&
-        error.status !== 429
-      ) {
+      } else if (esRechazoDefinitivoPedido(error?.status)) {
         const intentoResuelto =
           await onPedidoRechazado?.();
         if (intentoResuelto === false) {

@@ -4,6 +4,16 @@ const ESTADOS_PAGO = [
   'CANCELADO'
 ];
 
+export const formatearEstadoPago = (estado) => {
+  const estados = {
+    COMPLETADO: 'Completado',
+    REEMBOLSADO: 'Reembolsado',
+    CANCELADO: 'Cancelado',
+    SIN_REGISTRO: 'Sin pago registrado'
+  };
+  return estados[estado] || 'No disponible';
+};
+
 export const normalizarPago = (pago, pedidoId) => {
   if (
     !pago ||

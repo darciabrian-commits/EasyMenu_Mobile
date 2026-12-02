@@ -30,6 +30,16 @@ const utilsSource = await readFile(
   'utf8'
 );
 const utilsUrl = `data:text/javascript;base64,${Buffer.from(utilsSource).toString('base64')}`;
+const recoverySource = await readFile(
+  new URL('./pedidoRecovery.js', import.meta.url),
+  'utf8'
+);
+const recoverySourceForTest = recoverySource.replace(
+  "import { normalizarCodigoPedido } from './pedidoUtils';",
+  `const { normalizarCodigoPedido } = await import('${utilsUrl}');`
+);
+const recoveryUrl = `data:text/javascript;base64,${Buffer.from(recoverySourceForTest).toString('base64')}`;
+const { recuperarIntentoPedido } = await import(recoveryUrl);
 const storageSource = await readFile(
   new URL('./pedidosStorage.js', import.meta.url),
   'utf8'
@@ -214,6 +224,57 @@ test('a pending idempotent order keeps its UUID and immutable payload across rel
   assert.match(
     reload.idempotencyKey,
     /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+  );
+});
+
+test('reopening recovers an ambiguous order attempt from storage unchanged', async () => {
+  const intentoGuardado = {
+    estado: 'RESULTADO_DESCONOCIDO',
+    codigoCorto: '',
+    idempotencyKey: '123e4567-e89b-42d3-a456-426614174000',
+    payload: {
+      clienteOMesa: 'Mesa 4',
+      items: [{ productoId: 7, cantidad: 2, notas: '' }]
+    }
+  };
+  await pedidosStorage.guardarIntentoPedidoPendiente(intentoGuardado);
+
+  const recuperado = await recuperarIntentoPedido(pedidosStorage);
+
+  assert.deepEqual(recuperado, {
+    intento: intentoGuardado,
+    pedido: null
+  });
+  assert.deepEqual(
+    await pedidosStorage.obtenerIntentoPedidoPendiente(),
+    intentoGuardado
+  );
+});
+
+test('a confirmed attempt remains recoverable when saving order history fails', async () => {
+  const intentoConfirmado = {
+    estado: 'ACEPTADO_CON_CODIGO',
+    codigoCorto: 'A8301F',
+    idempotencyKey: '123e4567-e89b-42d3-a456-426614174000',
+    payload: {
+      clienteOMesa: 'Mesa 4',
+      items: [{ productoId: 7, cantidad: 2, notas: '' }]
+    }
+  };
+  await pedidosStorage.guardarIntentoPedidoPendiente(intentoConfirmado);
+  globalThis.__asyncStorageFailure = 'setItem';
+
+  await assert.rejects(
+    pedidosStorage.guardarPedidos([
+      { codigoCorto: 'A8301F', estado: 'PENDIENTE_PAGO', total: 20 }
+    ]),
+    /write failed/
+  );
+  globalThis.__asyncStorageFailure = null;
+
+  assert.deepEqual(
+    await pedidosStorage.obtenerIntentoPedidoPendiente(),
+    intentoConfirmado
   );
 });
 

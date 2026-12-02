@@ -6,11 +6,87 @@ import {
 } from './resumenVentasUtils';
 import * as Crypto from 'expo-crypto';
 
-const BASE_URL = (
-  process.env.EXPO_PUBLIC_API_BASE_URL ||
-  'https://easymenu-api-1nce.onrender.com/api'
-).replace(/\/+$/, '');
+const DEFAULT_BASE_URL = 'https://easymenu-api-1nce.onrender.com/api';
+
+export const resolverBaseUrlApi = (
+  configuredUrl,
+  isProduction = false
+) => {
+  const value = typeof configuredUrl === 'string' && configuredUrl.trim()
+    ? configuredUrl.trim()
+    : DEFAULT_BASE_URL;
+  let url;
+
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error('EXPO_PUBLIC_API_BASE_URL debe ser una URL válida.');
+  }
+
+  const apiPath = url.pathname.replace(/\/+$/, '');
+  if (
+    !['http:', 'https:'].includes(url.protocol) ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash ||
+    apiPath !== '/api'
+  ) {
+    throw new Error(
+      'EXPO_PUBLIC_API_BASE_URL debe apuntar al prefijo /api sin credenciales ni parámetros.'
+    );
+  }
+
+  if (isProduction && url.protocol !== 'https:') {
+    throw new Error('La API debe usar HTTPS en producción.');
+  }
+
+  return `${url.origin}/api`;
+};
+
+const BASE_URL = resolverBaseUrlApi(
+  process.env.EXPO_PUBLIC_API_BASE_URL,
+  process.env.NODE_ENV === 'production'
+);
 const REQUEST_TIMEOUT_MS = 15000;
+
+export const construirUrlApi = (path, baseUrl = BASE_URL) => {
+  if (
+    typeof path !== 'string' ||
+    !path.startsWith('/') ||
+    path.startsWith('//') ||
+    path.includes('\\') ||
+    path.includes('#') ||
+    /[\u0000-\u001f]/.test(path) ||
+    /%(?:2f|5c)/i.test(path)
+  ) {
+    throw new ApiError(
+      'La ruta de la solicitud no es válida.',
+      null,
+      'INVALID_API_PATH'
+    );
+  }
+
+  try {
+    const base = new URL(baseUrl);
+    const url = new URL(`${baseUrl}${path}`);
+    if (
+      url.origin !== base.origin ||
+      !url.pathname.startsWith(`${base.pathname}/`)
+    ) {
+      throw new Error('Ruta fuera del prefijo de API');
+    }
+    return url.toString();
+  } catch (cause) {
+    const error = new ApiError(
+      'La ruta de la solicitud no es válida.',
+      null,
+      'INVALID_API_PATH'
+    );
+    error.cause = cause;
+    throw error;
+  }
+};
 
 const MENSAJES_HTTP = {
   400: 'La solicitud contiene datos no válidos. Revisa la información e inténtalo nuevamente.',
@@ -158,7 +234,7 @@ const request = async (
 
   try {
     const response = await fetch(
-      `${BASE_URL}${path}`,
+      construirUrlApi(path),
       {
         ...options,
         headers,

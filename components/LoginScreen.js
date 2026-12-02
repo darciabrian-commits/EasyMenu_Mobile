@@ -1,3 +1,4 @@
+
 import React, { useState } from 'react';
 import {
   View,
@@ -5,7 +6,6 @@ import {
   TextInput,
   TouchableOpacity,
   StyleSheet,
-  Alert,
   ActivityIndicator,
   Image
 } from 'react-native';
@@ -16,13 +16,14 @@ export default function LoginScreen({ onLoginSuccess, onBack }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
+  const [errorMessage, setErrorMessage] = useState('');
 
   const handleLogin = async () => {
+    setErrorMessage('');
+
     if (!email.trim() || !password) {
-      return Alert.alert(
-        'Atención',
-        'Completa correo y contraseña'
-      );
+      setErrorMessage('Completa el correo y la contraseña.');
+      return;
     }
 
     setLoading(true);
@@ -36,59 +37,44 @@ export default function LoginScreen({ onLoginSuccess, onBack }) {
       onLoginSuccess(session);
 
     } catch (error) {
-      if (
-        error instanceof ApiError &&
-        error.status === 401
-      ) {
-        Alert.alert(
-          'Inicio de sesión',
-          'El correo o la contraseña son incorrectos.'
-        );
-      } else if (
-        error instanceof ApiError &&
-        error.status === 403
-      ) {
-        Alert.alert(
-          'Acceso denegado',
-          'Esta cuenta no tiene permiso para iniciar sesión.'
-        );
+      let mensaje = 'No se pudo iniciar sesión. Inténtalo nuevamente.';
+
+      if (error instanceof ApiError && error.status === 401) {
+        mensaje = 'El correo o la contraseña son incorrectos.';
+
+      } else if (error instanceof ApiError && error.status === 403) {
+        mensaje = 'Esta cuenta no tiene permiso para iniciar sesión.';
+
       } else if (
         error instanceof ApiError &&
         error.code === 'INVALID_LOGIN_RESPONSE'
       ) {
-        Alert.alert(
-          'Error',
-          'La API devolvió una respuesta de inicio de sesión incompleta o inválida.'
-        );
+        mensaje = 'La API devolvió una respuesta de inicio de sesión inválida.';
+
       } else if (
         error?.code === 'CONNECTION_ERROR' ||
         error?.code === 'REQUEST_TIMEOUT' ||
         error instanceof TypeError
       ) {
-        Alert.alert(
-          'Error de conexión',
-          'No se pudo conectar con la API. Revisa tu conexión e inténtalo nuevamente.'
-        );
+        mensaje = 'No se pudo conectar con el servidor. Revisa tu conexión.';
+
       } else if (error instanceof SyntaxError) {
-        Alert.alert(
-          'Error',
-          'La API devolvió una respuesta de inicio de sesión inválida.'
-        );
+        mensaje = 'El servidor devolvió una respuesta inválida.';
+
       } else if (error instanceof ApiError) {
-        Alert.alert(
-          error.status === 429
-            ? 'Demasiadas solicitudes'
-            : 'No se pudo iniciar sesión',
-          error.message
-        );
-      } else {
-        Alert.alert(
-          'Error',
-          'No se pudo iniciar sesión. Inténtalo nuevamente.'
-        );
+        mensaje = error.message;
       }
+
+      setErrorMessage(mensaje);
+
     } finally {
       setLoading(false);
+    }
+  };
+
+  const limpiarError = () => {
+    if (errorMessage) {
+      setErrorMessage('');
     }
   };
 
@@ -121,6 +107,18 @@ export default function LoginScreen({ onLoginSuccess, onBack }) {
 
       <View style={styles.card}>
 
+        {errorMessage !== '' && (
+          <View style={styles.errorBox}>
+            <Text style={styles.errorTitle}>
+              No se pudo iniciar sesión
+            </Text>
+
+            <Text style={styles.errorText}>
+              {errorMessage}
+            </Text>
+          </View>
+        )}
+
         <Text style={styles.label}>
           Correo electrónico
         </Text>
@@ -130,9 +128,14 @@ export default function LoginScreen({ onLoginSuccess, onBack }) {
           placeholder="admin@easymenu.com"
           placeholderTextColor="#999"
           value={email}
-          onChangeText={setEmail}
+          onChangeText={(value) => {
+            setEmail(value);
+            limpiarError();
+          }}
           autoCapitalize="none"
+          autoCorrect={false}
           keyboardType="email-address"
+          editable={!loading}
         />
 
         <Text style={styles.label}>
@@ -144,8 +147,13 @@ export default function LoginScreen({ onLoginSuccess, onBack }) {
           placeholder="Ingresa tu contraseña"
           placeholderTextColor="#999"
           value={password}
-          onChangeText={setPassword}
+          onChangeText={(value) => {
+            setPassword(value);
+            limpiarError();
+          }}
           secureTextEntry
+          editable={!loading}
+          onSubmitEditing={handleLogin}
         />
 
         <TouchableOpacity
@@ -155,6 +163,7 @@ export default function LoginScreen({ onLoginSuccess, onBack }) {
           ]}
           onPress={handleLogin}
           disabled={loading}
+          activeOpacity={0.8}
         >
           {loading ? (
             <ActivityIndicator color="#fff" />
@@ -226,6 +235,28 @@ const styles = StyleSheet.create({
     shadowColor: '#000',
     shadowOpacity: 0.1,
     shadowRadius: 8
+  },
+
+  errorBox: {
+    backgroundColor: '#FDECEC',
+    borderColor: '#E57373',
+    borderWidth: 1,
+    padding: 12,
+    borderRadius: 10,
+    marginBottom: 18
+  },
+
+  errorTitle: {
+    color: '#B71C1C',
+    fontWeight: 'bold',
+    fontSize: 14,
+    marginBottom: 5
+  },
+
+  errorText: {
+    color: '#B71C1C',
+    fontSize: 14,
+    lineHeight: 20
   },
 
   label: {

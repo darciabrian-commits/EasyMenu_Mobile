@@ -76,7 +76,6 @@ export default function ClienteMenuScreen({
 
       setProductos(disponibles);
     } catch (err) {
-      console.log(err);
       setError('No se pudo cargar el menú.');
     } finally {
       setCargando(false);
