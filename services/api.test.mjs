@@ -49,6 +49,7 @@ const {
   esRechazoDefinitivoPedido,
   normalizarCodigoPedido,
   formatearEstadoPedido,
+  puedeCancelarPedidoCliente,
   normalizarHistorialPedidos,
   normalizarPedidoPublico,
   precioValido,
@@ -432,8 +433,8 @@ test('customer-facing order states cover the backend enum', () => {
     EN_PREPARACION: 'En preparación',
     LISTO: 'Listo para recoger',
     ENTREGADO: 'Entregado',
-    PENDIENTE_REEMBOLSO: 'Reembolso pendiente',
-    REEMBOLSADO: 'Reembolsado',
+    PENDIENTE_REEMBOLSO: 'Solicitud de reembolso pendiente',
+    REEMBOLSADO: 'Reembolso registrado por el personal',
     CANCELADO: 'Cancelado',
     EXPIRADO: 'Expirado'
   };
@@ -443,6 +444,148 @@ test('customer-facing order states cover the backend enum', () => {
   }
   assert.equal(formatearEstadoPedido('FUTURO'), 'FUTURO');
   assert.equal(formatearEstadoPedido(null), 'No disponible');
+});
+
+test('public lookup keeps valid details and totals when public identifiers are null', async () => {
+  const respuestaApi = {
+    id: null,
+    codigoCorto: 'ABC123',
+    clienteOMesa: null,
+    estado: 'PENDIENTE_REEMBOLSO',
+    total: 55,
+    fechaHora: '2026-12-02T18:00:00',
+    detalles: [
+      {
+        id: null,
+        productoId: null,
+        productoNombre: 'Hamburguesa',
+        cantidad: 2,
+        precioUnitario: 25,
+        subtotal: 50,
+        notas: null
+      },
+      {
+        id: null,
+        productoId: null,
+        productoNombre: 'Agua',
+        cantidad: 1,
+        precioUnitario: 5,
+        subtotal: 5,
+        notas: null
+      }
+    ]
+  };
+  let requestedUrl;
+  globalThis.fetch = async url => {
+    requestedUrl = url;
+    return jsonResponse(respuestaApi);
+  };
+
+  const respuesta = await apiService.getPedidoPorCodigo('ABC123');
+  const pedido = normalizarPedidoPublico(respuesta);
+
+  assert.ok(requestedUrl.endsWith('/pedidos/codigo/ABC123'));
+  assert.deepEqual(pedido, {
+    codigoCorto: 'ABC123',
+    estado: 'PENDIENTE_REEMBOLSO',
+    total: 55,
+    items: [
+      {
+        nombre: 'Hamburguesa',
+        cantidad: 2,
+        subtotal: 50
+      },
+      {
+        nombre: 'Agua',
+        cantidad: 1,
+        subtotal: 5
+      }
+    ]
+  });
+  assert.equal(pedido.id, undefined);
+  assert.equal(pedido.clienteOMesa, undefined);
+});
+
+test('refund statuses are informative and client cancellation remains limited to unpaid orders', () => {
+  const crearRespuestaPublica = estado => ({
+    id: null,
+    codigoCorto: 'ABC123',
+    clienteOMesa: null,
+    estado,
+    total: 25,
+    fechaHora: '2026-12-02T18:00:00',
+    detalles: [
+      {
+        id: null,
+        productoId: null,
+        productoNombre: 'Hamburguesa',
+        cantidad: 1,
+        precioUnitario: 25,
+        subtotal: 25,
+        notas: null
+      }
+    ]
+  });
+
+  for (const estado of [
+    'PENDIENTE_REEMBOLSO',
+    'REEMBOLSADO',
+    'RECIBIDO',
+    'CANCELADO'
+  ]) {
+    assert.equal(puedeCancelarPedidoCliente(estado), false);
+  }
+  assert.equal(puedeCancelarPedidoCliente('PENDIENTE_PAGO'), true);
+
+  const pendiente = normalizarPedidoPublico(
+    crearRespuestaPublica('PENDIENTE_REEMBOLSO')
+  );
+  const reembolsado = normalizarPedidoPublico(
+    crearRespuestaPublica('REEMBOLSADO')
+  );
+
+  assert.equal(
+    formatearEstadoPedido(pendiente.estado),
+    'Solicitud de reembolso pendiente'
+  );
+  assert.equal(
+    formatearEstadoPedido(reembolsado.estado),
+    'Reembolso registrado por el personal'
+  );
+});
+
+test('older public order responses remain compatible without exposing internal fields', () => {
+  const pedido = normalizarPedidoPublico({
+    id: 41,
+    codigoCorto: 'ABC123',
+    clienteOMesa: 'Mesa 4',
+    estado: 'RECIBIDO',
+    total: 50,
+    detalles: [
+      {
+        id: 83,
+        productoId: 7,
+        productoNombre: 'Hamburguesa',
+        cantidad: 2,
+        precioUnitario: 25,
+        subtotal: 50,
+        notas: 'Sin cebolla'
+      }
+    ]
+  });
+
+  assert.deepEqual(pedido, {
+    codigoCorto: 'ABC123',
+    estado: 'RECIBIDO',
+    total: 50,
+    items: [
+      {
+        nombre: 'Hamburguesa',
+        cantidad: 2,
+        subtotal: 50
+      }
+    ]
+  });
 });
 
 test('invalid order codes are rejected before making a request', async () => {
@@ -664,26 +807,60 @@ test('create order sends the exact client contract and idempotency key', async (
     items: [{ productoId: 7, cantidad: 2, notas: '' }]
   });
 
-  test('explicit order replays keep the same UUID header and serialized payload', async () => {
+  test('idempotent recovery remains trackable from old create to current public response', async () => {
     const requests = [];
+    const respuestaAnterior = {
+      id: 41,
+      codigoCorto: 'ABC123',
+      clienteOMesa: 'Mesa 4',
+      estado: 'PENDIENTE_PAGO',
+      total: 25,
+      detalles: [
+        {
+          id: 83,
+          productoId: 7,
+          productoNombre: 'Hamburguesa',
+          cantidad: 1,
+          precioUnitario: 25,
+          subtotal: 25,
+          notas: ''
+        }
+      ]
+    };
+    const respuestaPublicaActual = {
+      id: null,
+      codigoCorto: 'ABC123',
+      clienteOMesa: null,
+      estado: 'PENDIENTE_PAGO',
+      total: 25,
+      fechaHora: '2026-12-02T18:00:00',
+      detalles: [
+        {
+          id: null,
+          productoId: null,
+          productoNombre: 'Hamburguesa',
+          cantidad: 1,
+          precioUnitario: 25,
+          subtotal: 25,
+          notas: null
+        }
+      ]
+    };
     globalThis.fetch = async (url, options) => {
-      requests.push({ url, options });
-      return jsonResponse({ codigoCorto: 'A8301F' });
+      if (url.endsWith('/pedidos')) {
+        requests.push({ url, options });
+        return jsonResponse(respuestaAnterior);
+      }
+      return jsonResponse(respuestaPublicaActual);
     };
     const payload = {
       clienteOMesa: 'Mesa 4',
       items: [{ productoId: 7, cantidad: 1, notas: '' }]
     };
 
-    await apiService.createPedido(payload, idempotencyKey);
-    payload.items[0].cantidad = 9;
-    await apiService.createPedido(
-      {
-        clienteOMesa: 'Mesa 4',
-        items: [{ productoId: 7, cantidad: 1, notas: '' }]
-      },
-      idempotencyKey
-    );
+    const firstResponse = await apiService.createPedido(payload, idempotencyKey);
+    const replayResponse = await apiService.createPedido(payload, idempotencyKey);
+    const publicResponse = await apiService.getPedidoPorCodigo('ABC123');
 
     assert.equal(requests.length, 2);
     assert.deepEqual(
@@ -691,6 +868,12 @@ test('create order sends the exact client contract and idempotency key', async (
       [idempotencyKey, idempotencyKey]
     );
     assert.equal(requests[0].options.body, requests[1].options.body);
+    assert.equal(normalizarPedidoPublico(firstResponse).codigoCorto, 'ABC123');
+    assert.equal(normalizarPedidoPublico(replayResponse).codigoCorto, 'ABC123');
+    assert.deepEqual(normalizarPedidoPublico(publicResponse).items, [
+      { nombre: 'Hamburguesa', cantidad: 1, subtotal: 25 }
+    ]);
+    assert.equal(normalizarPedidoPublico(publicResponse).total, 25);
   });
 });
 

@@ -6,7 +6,7 @@ Aplicación Expo para que clientes consulten el menú, creen pedidos sin iniciar
 
 La navegación activa de `App.js` es cliente únicamente: bienvenida, menú, carrito, confirmación, seguimiento e historial local. Las pantallas administrativas permanecen en el repositorio, desconectadas de esta navegación. No se debe incorporar a Mobile la clave de servicio de Reservas.
 
-La API devuelve el ID interno y `clienteOMesa` como `null` en consultas públicas. Mobile usa el código corto para consultar y cancelar pedidos. El detalle completo de HU-13 todavía no tiene contrato público implementado.
+La consulta pública por código conserva el código, estado, nombre de producto, cantidad, precios, subtotales y total. Oculta IDs internos, cliente/mesa, notas y metadatos administrativos; `detalles[].id` y `detalles[].productoId` son `null`. Mobile representa los artículos sin depender de esos identificadores y usa el código corto para seguimiento.
 
 ## Contrato público y preparación de integración
 
@@ -36,9 +36,9 @@ No se ejecutaron pruebas manuales en un dispositivo durante este cierre.
 
 ### Estados y HU-13
 
-Mobile reconoce y presenta los estados de pedido existentes: `PENDIENTE`, `PENDIENTE_PAGO`, `RECIBIDO`, `EN_PREPARACION`, `LISTO`, `ENTREGADO`, `PENDIENTE_REEMBOLSO`, `REEMBOLSADO`, `CANCELADO` y `EXPIRADO`. La acción cliente de cancelar solo corresponde a `PENDIENTE_PAGO`. Mobile no inicia ni procesa pagos o reembolsos.
+Mobile reconoce y presenta los estados de pedido existentes: `PENDIENTE`, `PENDIENTE_PAGO`, `RECIBIDO`, `EN_PREPARACION`, `LISTO`, `ENTREGADO`, `PENDIENTE_REEMBOLSO`, `REEMBOLSADO`, `CANCELADO` y `EXPIRADO`. Muestra `PENDIENTE_REEMBOLSO` como **Solicitud de reembolso pendiente** y `REEMBOLSADO` como **Reembolso registrado por el personal**; solo reflejan el estado público del pedido, sin motivos ni datos administrativos. La cancelación de cliente se limita a `PENDIENTE_PAGO`. Cocina y Administración solicitan reembolsos desde Web; Caja y Administración registran la devolución completa. Mobile no inicia solicitudes, cancela pedidos pagados ni procesa pagos o reembolsos.
 
-Para completar HU-13, el equipo API/Web debe definir qué dato público puede mostrar Mobile sobre el producto y cantidad faltantes, decisión, importe y resultado/estado del reembolso y una explicación apta para el cliente. Estos son requisitos de información, no campos ni endpoints existentes: no se presupone nombre de propiedad ni se implementa una ruta ficticia. Reservaciones y administración siguen en Web.
+La consulta pública de HU-13 expone el estado y los datos de pedido permitidos descritos arriba; no expone nombres de responsables, motivos internos ni metadatos del trámite. Mobile no inventa campos o endpoints de reembolso. Reservaciones y administración siguen en Web.
 
 ## Tecnologías verificadas
 
@@ -149,7 +149,6 @@ El código corto permite consultar el pedido y es necesario para su seguimiento.
 ## Limitaciones
 
 - No incluye rutas activas de administrador, cajero, cocina ni gestión de personal; esas tareas pertenecen a Web. Los componentes administrativos desconectados se conservan para una limpieza posterior.
-- Mobile puede presentar `PENDIENTE_REEMBOLSO`, `REEMBOLSADO` y otros estados existentes, pero no solicita ni procesa reembolsos.
-- HU-13 requiere un contrato público que defina qué productos/cantidades faltantes y qué resultado/importe de reembolso puede conocer el cliente. No se deben inventar rutas o campos.
+- Mobile puede presentar los estados públicos de reembolso, pero no solicita ni procesa reembolsos; esas acciones corresponden a Web.
 - Reservaciones permanecen en Web.
 - La guía de ejecución y APK describe procedimientos; solo deben considerarse ejecutados los comandos que se informen en el cierre de validación.

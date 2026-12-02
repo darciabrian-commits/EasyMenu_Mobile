@@ -18,8 +18,8 @@ const ETIQUETAS_ESTADO_PEDIDO = {
   EN_PREPARACION: 'En preparación',
   LISTO: 'Listo para recoger',
   ENTREGADO: 'Entregado',
-  PENDIENTE_REEMBOLSO: 'Reembolso pendiente',
-  REEMBOLSADO: 'Reembolsado',
+  PENDIENTE_REEMBOLSO: 'Solicitud de reembolso pendiente',
+  REEMBOLSADO: 'Reembolso registrado por el personal',
   CANCELADO: 'Cancelado',
   EXPIRADO: 'Expirado'
 };
@@ -30,6 +30,10 @@ export const formatearEstadoPedido = (estado) => {
   }
   return ETIQUETAS_ESTADO_PEDIDO[estado] || estado;
 };
+
+export const puedeCancelarPedidoCliente = (estado) =>
+  estado === 'PENDIENTE_PAGO';
+
 export const uuidV4Valido = (value) =>
   typeof value === 'string' &&
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);

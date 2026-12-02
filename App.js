@@ -21,6 +21,7 @@ import { pedidosStorage } from './services/pedidosStorage';
 import {
   normalizarCodigoPedido,
   formatearEstadoPedido,
+  puedeCancelarPedidoCliente,
   normalizarHistorialPedidos,
   normalizarPedidoPublico
 } from './services/pedidoUtils';
@@ -520,9 +521,7 @@ export default function App() {
       return;
     }
 
-    if (
-      pedidoSeleccionado.estado !== 'PENDIENTE_PAGO'
-    ) {
+    if (!puedeCancelarPedidoCliente(pedidoSeleccionado.estado)) {
       mostrarAlerta(
         'No se puede cancelar',
         'Este pedido ya no está pendiente de pago.'
@@ -907,7 +906,7 @@ export default function App() {
           </TouchableOpacity>
         )}
 
-        {pedidoSeleccionado?.estado === 'PENDIENTE_PAGO' && (
+        {puedeCancelarPedidoCliente(pedidoSeleccionado?.estado) && (
           <TouchableOpacity
             style={styles.cancelBtn}
             onPress={cancelarPedidoSeleccionado}

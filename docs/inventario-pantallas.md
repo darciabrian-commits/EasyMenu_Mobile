@@ -60,7 +60,9 @@ Este inventario describe únicamente rutas alcanzables desde `App.js`. Los nombr
 
 ## Estados y cancelación
 
-Mobile presenta las etiquetas de los estados que define el backend: `PENDIENTE`, `PENDIENTE_PAGO`, `RECIBIDO`, `EN_PREPARACION`, `LISTO`, `ENTREGADO`, `PENDIENTE_REEMBOLSO`, `REEMBOLSADO`, `CANCELADO` y `EXPIRADO`. La acción de cancelación pública solo está disponible mientras el servidor permita cancelar `PENDIENTE_PAGO`; Mobile no simula pagos ni reembolsos.
+Mobile presenta las etiquetas de los estados que define el backend: `PENDIENTE`, `PENDIENTE_PAGO`, `RECIBIDO`, `EN_PREPARACION`, `LISTO`, `ENTREGADO`, `PENDIENTE_REEMBOLSO`, `REEMBOLSADO`, `CANCELADO` y `EXPIRADO`. `PENDIENTE_REEMBOLSO` se muestra como **Solicitud de reembolso pendiente** y `REEMBOLSADO` como **Reembolso registrado por el personal**, diferenciando la solicitud pendiente de la devolución registrada. La acción de cancelación cliente solo está disponible para `PENDIENTE_PAGO`; Mobile no cancela pedidos pagados ni solicita/procesa reembolsos. Cocina y Administración solicitan reembolsos desde Web, y Caja y Administración registran la devolución completa.
+
+El seguimiento público usa el código corto y conserva nombres de artículos, cantidades y totales aunque los identificadores internos del pedido y de los detalles sean nulos. El normalizador de Mobile no muestra identificadores, cliente/mesa, notas ni metadatos administrativos.
 
 El diálogo de cancelación ofrece **No** y **Sí, cancelar**. Después de aceptar, Mobile consulta de nuevo el pedido por código. Si el primer `PATCH` responde `404`, también intenta refrescar antes de mostrar una conclusión; si no puede consultar, informa que el estado debe volver a verificarse.
 
