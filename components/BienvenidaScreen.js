@@ -5,14 +5,15 @@ import {
   Text,
   View,
   TouchableOpacity,
-  Image
+  Image,
+  ScrollView
 } from 'react-native';
 
 import { StatusBar } from 'expo-status-bar';
 
-export default function BienvenidaScreen({ onClient }) {
+export default function BienvenidaScreen({ onClient, onTrackOrder }) {
   return (
-    <View style={styles.container}>
+    <ScrollView contentContainerStyle={styles.container}>
       <StatusBar style="dark" />
 
       <View style={styles.logoContainer}>
@@ -59,24 +60,36 @@ export default function BienvenidaScreen({ onClient }) {
         style={styles.clientButton}
         activeOpacity={0.85}
         onPress={onClient}
+        accessibilityRole="button"
       >
         <Text style={styles.buttonText}>
           Ver menú y hacer un pedido
         </Text>
       </TouchableOpacity>
 
+      <TouchableOpacity
+        style={styles.trackingButton}
+        onPress={onTrackOrder}
+        accessibilityRole="button"
+      >
+        <Text style={styles.trackingButtonText}>
+          Seguir un pedido con su código
+        </Text>
+      </TouchableOpacity>
+
       <Text style={styles.footer}>
         EasyMenu · Tu pedido, fácil y rápido
       </Text>
-    </View>
+    </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
   container: {
-    flex: 1,
+    flexGrow: 1,
     backgroundColor: '#FFF7F0',
     paddingHorizontal: 24,
+    paddingVertical: 24,
     justifyContent: 'center'
   },
 
@@ -144,8 +157,23 @@ const styles = StyleSheet.create({
   },
 
   buttonText: {
-    color: '#fff',
+    color: '#222',
     fontSize: 17,
+    fontWeight: 'bold',
+    textAlign: 'center'
+  },
+
+  trackingButton: {
+    minHeight: 48,
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginTop: 8,
+    paddingHorizontal: 12
+  },
+
+  trackingButtonText: {
+    color: '#8A4300',
+    fontSize: 15,
     fontWeight: 'bold',
     textAlign: 'center'
   },

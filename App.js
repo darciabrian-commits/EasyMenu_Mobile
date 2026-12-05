@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -8,7 +8,10 @@ import {
   ActivityIndicator,
   ScrollView,
   TextInput,
-  Platform
+  Platform,
+  BackHandler,
+  KeyboardAvoidingView,
+  StatusBar
 } from 'react-native';
 
 import BienvenidaScreen from './components/BienvenidaScreen';
@@ -26,6 +29,7 @@ import {
   normalizarPedidoPublico
 } from './services/pedidoUtils';
 import { recuperarIntentoPedido } from './services/pedidoRecovery';
+import { resolverNavegacionAtras } from './services/clientNavigation';
 
 // Alertas compatibles con Expo Web y con Android/iOS.
 const mostrarAlerta = (titulo, mensaje, botones) => {
@@ -61,6 +65,10 @@ const mostrarAlerta = (titulo, mensaje, botones) => {
 
 export default function App() {
   const [screen, setScreen] = useState('bienvenida');
+  const navigationHistoryRef = useRef([]);
+  const navigationRevisionRef = useRef(0);
+  const pedidoEnviandoRef = useRef(false);
+  const [pedidoEnviando, setPedidoEnviando] = useState(false);
 
   const [carrito, setCarrito] = useState([]);
 
@@ -93,6 +101,56 @@ export default function App() {
     intentoPedidoPendienteRef.current = intento;
     setIntentoPedidoPendiente(intento);
   };
+
+  const navegarA = (destino) => {
+    navigationRevisionRef.current += 1;
+    navigationHistoryRef.current = [
+      ...navigationHistoryRef.current,
+      screen
+    ];
+    setScreen(destino);
+  };
+
+  const reiniciarEn = (destino, pantallaAnterior = null) => {
+    navigationRevisionRef.current += 1;
+    navigationHistoryRef.current = pantallaAnterior
+      ? [pantallaAnterior]
+      : [];
+    setScreen(destino);
+  };
+
+  const navegarAtras = useCallback(() => {
+    const resultado = resolverNavegacionAtras(
+      screen,
+      navigationHistoryRef.current,
+      pedidoEnviandoRef.current
+    );
+
+    if (!resultado.handled) {
+      return false;
+    }
+
+    navigationHistoryRef.current = resultado.historial;
+    if (resultado.destino) {
+      navigationRevisionRef.current += 1;
+      setScreen(resultado.destino);
+    }
+    return true;
+  }, [screen]);
+
+  const abrirMisPedidos = () => navegarA('misPedidos');
+
+  useEffect(() => {
+    if (Platform.OS !== 'android') {
+      return undefined;
+    }
+
+    const subscription = BackHandler.addEventListener(
+      'hardwareBackPress',
+      navegarAtras
+    );
+    return () => subscription.remove();
+  }, [navegarAtras]);
 
   // =========================
   // CARGAR PEDIDOS GUARDADOS
@@ -131,6 +189,8 @@ export default function App() {
           if (pedido) {
             setPedidoSeleccionado(pedido);
             setPedidoRecienCreado(true);
+            navigationHistoryRef.current = ['clienteMenu'];
+            navigationRevisionRef.current += 1;
             setScreen('pedidoConfirmado');
           } else {
             mostrarAlerta(
@@ -425,7 +485,7 @@ export default function App() {
 
     setPedidoRecienCreado(false);
 
-    setScreen('pedidoConfirmado');
+    navegarA('pedidoConfirmado');
 
     await consultarPedido(pedido);
   };
@@ -462,6 +522,7 @@ export default function App() {
       return;
     }
 
+    const revisionNavegacion = navigationRevisionRef.current;
     try {
       pedidoConsultaEnCurso.current = true;
       setBuscandoCodigo(true);
@@ -479,9 +540,6 @@ export default function App() {
         );
       }
 
-      setPedidoSeleccionado(pedido);
-      setPedidoRecienCreado(false);
-
       const historialGuardado =
         await actualizarPedidoEnLista(pedido);
 
@@ -493,7 +551,11 @@ export default function App() {
         await resolverIntentoPedido();
       }
 
-      setScreen('pedidoConfirmado');
+      if (revisionNavegacion === navigationRevisionRef.current) {
+        setPedidoSeleccionado(pedido);
+        setPedidoRecienCreado(false);
+        navegarA('pedidoConfirmado');
+      }
 
     } catch (error) {
       mostrarAlerta(
@@ -646,9 +708,8 @@ export default function App() {
   if (screen === 'bienvenida') {
     return (
       <BienvenidaScreen
-        onClient={() =>
-          setScreen('clienteMenu')
-        }
+        onClient={() => navegarA('clienteMenu')}
+        onTrackOrder={abrirMisPedidos}
       />
     );
   }
@@ -665,21 +726,13 @@ export default function App() {
         pedidosCliente={pedidosCliente}
         intentoPedidoPendiente={intentoPedidoPendiente}
 
-        onBack={() =>
-          setScreen('bienvenida')
-        }
+        onBack={navegarAtras}
 
-        onOpenCart={() =>
-          setScreen('carrito')
-        }
+        onOpenCart={() => navegarA('carrito')}
 
-        onViewOrders={() =>
-          setScreen('misPedidos')
-        }
+        onViewOrders={abrirMisPedidos}
 
-        onReanudarPedidoPendiente={() =>
-          setScreen('confirmarPedido')
-        }
+        onReanudarPedidoPendiente={() => navegarA('confirmarPedido')}
       />
     );
   }
@@ -694,9 +747,8 @@ export default function App() {
         carrito={carrito}
         setCarrito={setCarrito}
 
-        onBack={() =>
-          setScreen('clienteMenu')
-        }
+        onBack={navegarAtras}
+        onExplorarMenu={() => reiniciarEn('clienteMenu')}
 
         onContinuar={() => {
           if (intentoPedidoPendiente) {
@@ -708,7 +760,7 @@ export default function App() {
             return;
           }
 
-          setScreen('confirmarPedido');
+          navegarA('confirmarPedido');
         }}
       />
     );
@@ -744,9 +796,11 @@ export default function App() {
 
         onPedidoRechazado={resolverIntentoPedido}
 
-        onBack={() =>
-          setScreen('carrito')
-        }
+        onBack={navegarAtras}
+        onPedidoEnviandoChange={(enviando) => {
+          pedidoEnviandoRef.current = enviando;
+          setPedidoEnviando(enviando);
+        }}
 
         onPedidoCreado={async (pedido) => {
           const pedidoPublico =
@@ -767,6 +821,8 @@ export default function App() {
 
           setPedidoRecienCreado(true);
 
+          navigationHistoryRef.current = ['clienteMenu'];
+          navigationRevisionRef.current += 1;
           setScreen('pedidoConfirmado');
 
           if (!codigoPedido) {
@@ -825,7 +881,7 @@ export default function App() {
           <View style={styles.loadingBox}>
             <ActivityIndicator
               size="small"
-              color="#FF7A00"
+              color="#8A4300"
             />
 
             <Text style={styles.loadingText}>
@@ -839,9 +895,19 @@ export default function App() {
             Código
           </Text>
 
-          <Text style={styles.code}>
+          <Text
+            style={styles.code}
+            selectable
+            accessibilityLabel={`Código de seguimiento ${pedidoSeleccionado?.codigoCorto || 'no disponible'}`}
+            accessibilityHint="Mantén pulsado para seleccionar y copiar el código."
+          >
             {pedidoSeleccionado?.codigoCorto || '---'}
           </Text>
+          {normalizarCodigoPedido(pedidoSeleccionado?.codigoCorto) && (
+            <Text style={styles.copyHint}>
+              Mantén pulsado el código para seleccionarlo y copiarlo.
+            </Text>
+          )}
 
           <Text style={styles.detailLabel}>
             Estado
@@ -898,9 +964,11 @@ export default function App() {
           <TouchableOpacity
             style={styles.refreshBtn}
             onPress={refrescarPedidoSeleccionado}
-            disabled={cargandoPedido}
+            disabled={cargandoPedido || pedidoEnviando}
+            accessibilityRole="button"
+            accessibilityLabel="Actualizar estado del pedido"
           >
-            <Text style={styles.txt}>
+            <Text style={[styles.txt, styles.orangeButtonText]}>
               Actualizar estado
             </Text>
           </TouchableOpacity>
@@ -910,7 +978,9 @@ export default function App() {
           <TouchableOpacity
             style={styles.cancelBtn}
             onPress={cancelarPedidoSeleccionado}
-            disabled={cargandoPedido}
+            disabled={cargandoPedido || pedidoEnviando}
+            accessibilityRole="button"
+            accessibilityLabel="Cancelar pedido"
           >
             <Text style={styles.txt}>
               Cancelar pedido
@@ -922,10 +992,12 @@ export default function App() {
           style={styles.btn}
           onPress={() => {
             setPedidoRecienCreado(false);
-            setScreen('clienteMenu');
+            reiniciarEn('clienteMenu');
           }}
+          disabled={pedidoEnviando}
+          accessibilityRole="button"
         >
-          <Text style={styles.txt}>
+          <Text style={[styles.txt, styles.orangeButtonText]}>
             Volver al menú
           </Text>
         </TouchableOpacity>
@@ -934,8 +1006,10 @@ export default function App() {
           style={styles.darkBtn}
           onPress={() => {
             setPedidoRecienCreado(false);
-            setScreen('misPedidos');
+            abrirMisPedidos();
           }}
+          disabled={pedidoEnviando}
+          accessibilityRole="button"
         >
           <Text style={styles.txt}>
             Ver mis pedidos
@@ -951,9 +1025,14 @@ export default function App() {
 
   if (screen === 'misPedidos') {
     return (
-      <ScrollView
-        contentContainerStyle={styles.ordersContainer}
+      <KeyboardAvoidingView
+        style={styles.keyboardAvoiding}
+        behavior={Platform.OS === 'android' ? 'height' : 'padding'}
       >
+        <ScrollView
+          contentContainerStyle={styles.ordersContainer}
+          keyboardShouldPersistTaps="handled"
+        >
         <Text style={styles.title}>
           Mis pedidos
         </Text>
@@ -973,15 +1052,20 @@ export default function App() {
             autoCorrect={false}
             maxLength={10}
             editable={!buscandoCodigo}
+            returnKeyType="search"
+            accessibilityLabel="Código del pedido"
+            onSubmitEditing={buscarPedidoPorCodigo}
           />
 
           <TouchableOpacity
             style={styles.lookupButton}
             onPress={buscarPedidoPorCodigo}
             disabled={buscandoCodigo}
+            accessibilityRole="button"
+            accessibilityLabel="Consultar pedido por código"
           >
             {buscandoCodigo ? (
-              <ActivityIndicator color="#fff" />
+              <ActivityIndicator color="#222" />
             ) : (
               <Text style={styles.lookupButtonText}>
                 Consultar
@@ -997,11 +1081,13 @@ export default function App() {
         ) : estadoStorage === 'error' ? (
           <Text style={styles.pendingOrderMessage}>
             No fue posible leer el historial local. No se mostrarán pedidos
-            guardados para evitar confundir un error con una lista vacía.
+            guardados para evitar confundir un error con una lista vacía. La
+            consulta por código sigue disponible arriba.
           </Text>
         ) : pedidosCliente.length === 0 ? (
           <Text style={styles.role}>
-            Todavía no tienes pedidos.
+            Todavía no tienes pedidos guardados. Si tienes un código de
+            seguimiento, escríbelo arriba para consultar el pedido.
           </Text>
         ) : (
           pedidosCliente.map((pedido, index) => (
@@ -1011,6 +1097,8 @@ export default function App() {
               }
               style={styles.orderCard}
               onPress={() => abrirPedido(pedido)}
+              accessibilityRole="button"
+              accessibilityLabel={`Ver pedido ${pedido.codigoCorto || ''}, estado ${formatearEstadoPedido(pedido.estado)}`}
             >
               <Text style={styles.orderCode}>
                 Código: {pedido.codigoCorto || 'No disponible'}
@@ -1036,13 +1124,27 @@ export default function App() {
 
         <TouchableOpacity
           style={styles.darkBtn}
-          onPress={() => setScreen('clienteMenu')}
+          onPress={() => {
+            if (!navegarAtras()) {
+              reiniciarEn('clienteMenu');
+            }
+          }}
+          accessibilityRole="button"
         >
           <Text style={styles.txt}>
-            Volver al menú
+            {navigationHistoryRef.current[
+              navigationHistoryRef.current.length - 1
+            ] === 'pedidoConfirmado'
+              ? 'Volver al pedido'
+              : navigationHistoryRef.current[
+                  navigationHistoryRef.current.length - 1
+                ] === 'bienvenida'
+                ? 'Volver al inicio'
+                : 'Volver al menú'}
           </Text>
         </TouchableOpacity>
-      </ScrollView>
+        </ScrollView>
+      </KeyboardAvoidingView>
     );
   }
 
@@ -1054,16 +1156,25 @@ export default function App() {
   // Si se recibe un estado de pantalla desconocido, volvemos a bienvenida.
   return (
     <BienvenidaScreen
-      onClient={() => setScreen('clienteMenu')}
+      onClient={() => navegarA('clienteMenu')}
+      onTrackOrder={abrirMisPedidos}
     />
   );
 }
 
+const topInset = Platform.OS === 'android'
+  ? (StatusBar.currentHeight || 24)
+  : 16;
+
 const styles = StyleSheet.create({
+
+  keyboardAvoiding: {
+    flex: 1
+  },
 
   ordersContainer: {
     flexGrow: 1,
-    paddingTop: 70,
+    paddingTop: topInset + 16,
     paddingHorizontal: 20,
     paddingBottom: 40,
     backgroundColor: '#FFF7F0'
@@ -1072,7 +1183,9 @@ const styles = StyleSheet.create({
   detailContainer: {
     flexGrow: 1,
     justifyContent: 'center',
-    padding: 20,
+    paddingHorizontal: 20,
+    paddingTop: topInset + 12,
+    paddingBottom: 20,
     backgroundColor: '#FFF7F0'
   },
 
@@ -1125,6 +1238,10 @@ const styles = StyleSheet.create({
     fontWeight: 'bold'
   },
 
+  orangeButtonText: {
+    color: '#222'
+  },
+
   detailCard: {
     backgroundColor: '#fff',
     padding: 22,
@@ -1134,7 +1251,7 @@ const styles = StyleSheet.create({
   },
 
   detailLabel: {
-    color: '#888',
+    color: '#666',
     fontSize: 13,
     marginTop: 12,
     marginBottom: 3
@@ -1146,8 +1263,14 @@ const styles = StyleSheet.create({
     fontWeight: 'bold'
   },
 
+  copyHint: {
+    color: '#555',
+    fontSize: 13,
+    marginTop: 5
+  },
+
   status: {
-    color: '#FF7A00',
+    color: '#8A4300',
     fontSize: 18,
     fontWeight: 'bold'
   },
@@ -1225,7 +1348,7 @@ const styles = StyleSheet.create({
   },
 
   lookupButtonText: {
-    color: '#fff',
+    color: '#222',
     fontWeight: 'bold'
   },
 
@@ -1242,7 +1365,7 @@ const styles = StyleSheet.create({
   },
 
   orderOpen: {
-    color: '#FF7A00',
+    color: '#8A4300',
     fontWeight: 'bold',
     marginTop: 8
   }

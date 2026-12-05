@@ -6,7 +6,11 @@ import {
   FlatList,
   TouchableOpacity,
   TextInput,
-  ActivityIndicator
+  ActivityIndicator,
+  Keyboard,
+  KeyboardAvoidingView,
+  Platform,
+  StatusBar
 } from 'react-native';
 
 import { apiService } from '../services/api';
@@ -173,6 +177,8 @@ export default function ClienteMenuScreen({
             style={styles.addButton}
             activeOpacity={0.85}
             onPress={() => agregarAlCarrito(item)}
+            accessibilityRole="button"
+            accessibilityLabel={`Agregar ${item.nombre} al carrito`}
           >
             <Text style={styles.addButtonText}>
               + Agregar
@@ -190,12 +196,18 @@ export default function ClienteMenuScreen({
   };
 
   return (
+    <KeyboardAvoidingView
+      style={styles.keyboardAvoiding}
+      behavior={Platform.OS === 'android' ? 'height' : 'padding'}
+    >
     <View style={styles.container}>
 
       <View style={styles.header}>
         <TouchableOpacity
           style={styles.backButton}
           onPress={onBack}
+          accessibilityRole="button"
+          accessibilityLabel="Volver a bienvenida"
         >
           <Text style={styles.backText}>
             ←
@@ -215,6 +227,8 @@ export default function ClienteMenuScreen({
         <TouchableOpacity
           style={styles.cartButton}
           onPress={onOpenCart}
+          accessibilityRole="button"
+          accessibilityLabel={`Abrir carrito, ${cantidadCarrito} productos`}
         >
           <Text style={styles.cartIcon}>
             🛒
@@ -230,35 +244,39 @@ export default function ClienteMenuScreen({
         </TouchableOpacity>
       </View>
 
-      {pedidosCliente.length > 0 && (
-        <TouchableOpacity
-          style={styles.orderButton}
-          activeOpacity={0.85}
-          onPress={onViewOrders}
-        >
-          <View>
-            <Text style={styles.orderButtonTitle}>
-              📋 Mis pedidos
-            </Text>
+      <TouchableOpacity
+        style={styles.orderButton}
+        activeOpacity={0.85}
+        onPress={onViewOrders}
+        accessibilityRole="button"
+        accessibilityLabel="Mis pedidos y seguimiento por código"
+      >
+        <View>
+          <Text style={styles.orderButtonTitle}>
+            📋 Mis pedidos
+          </Text>
 
-            <Text style={styles.orderButtonCode}>
-              {pedidosCliente.length === 1
+          <Text style={styles.orderButtonCode}>
+            {pedidosCliente.length === 0
+              ? 'Consulta un pedido con su código'
+              : pedidosCliente.length === 1
                 ? '1 pedido guardado'
                 : `${pedidosCliente.length} pedidos guardados`}
-            </Text>
-          </View>
-
-          <Text style={styles.orderArrow}>
-            ›
           </Text>
-        </TouchableOpacity>
-      )}
+        </View>
+
+        <Text style={styles.orderArrow}>
+          ›
+        </Text>
+      </TouchableOpacity>
 
       {intentoPedidoPendiente && (
         <TouchableOpacity
           style={styles.pendingOrderButton}
           activeOpacity={0.85}
           onPress={onReanudarPedidoPendiente}
+          accessibilityRole="button"
+          accessibilityLabel="Revisar o reintentar pedido pendiente"
         >
           <Text style={styles.pendingOrderTitle}>
             ⚠️ Pedido pendiente de verificación
@@ -275,6 +293,9 @@ export default function ClienteMenuScreen({
         placeholderTextColor="#999"
         value={busqueda}
         onChangeText={setBusqueda}
+        returnKeyType="search"
+        onSubmitEditing={Keyboard.dismiss}
+        accessibilityLabel="Buscar producto"
       />
 
       <FlatList
@@ -292,6 +313,8 @@ export default function ClienteMenuScreen({
                 styles.categoryButtonActive
             ]}
             onPress={() => setCategoria(item)}
+            accessibilityRole="button"
+            accessibilityState={{ selected: categoria === item }}
           >
             <Text
               style={[
@@ -310,7 +333,7 @@ export default function ClienteMenuScreen({
         <View style={styles.center}>
           <ActivityIndicator
             size="large"
-            color="#FF7A00"
+            color="#8A4300"
           />
 
           <Text style={styles.loadingText}>
@@ -326,6 +349,7 @@ export default function ClienteMenuScreen({
           <TouchableOpacity
             style={styles.retryButton}
             onPress={cargarProductos}
+            accessibilityRole="button"
           >
             <Text style={styles.retryText}>
               Reintentar
@@ -340,6 +364,7 @@ export default function ClienteMenuScreen({
           }
           renderItem={renderProducto}
           showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
           contentContainerStyle={styles.productList}
           ListEmptyComponent={
             <Text style={styles.emptyText}>
@@ -349,14 +374,23 @@ export default function ClienteMenuScreen({
         />
       )}
     </View>
+    </KeyboardAvoidingView>
   );
 }
 
+const topInset = Platform.OS === 'android'
+  ? (StatusBar.currentHeight || 24)
+  : 16;
+
 const styles = StyleSheet.create({
+  keyboardAvoiding: {
+    flex: 1
+  },
+
   container: {
     flex: 1,
     backgroundColor: '#FFF7F0',
-    paddingTop: 55,
+    paddingTop: topInset + 12,
     paddingHorizontal: 20
   },
 
@@ -427,7 +461,7 @@ const styles = StyleSheet.create({
   },
 
   cartBadgeText: {
-    color: '#fff',
+    color: '#222',
     fontSize: 12,
     fontWeight: 'bold'
   },
@@ -531,7 +565,7 @@ const styles = StyleSheet.create({
   },
 
   categoryButtonTextActive: {
-    color: '#fff'
+    color: '#222'
   },
 
   productList: {
@@ -568,7 +602,7 @@ const styles = StyleSheet.create({
   },
 
   category: {
-    color: '#FF7A00',
+    color: '#8A4300',
     fontSize: 12,
     fontWeight: 'bold',
     marginBottom: 12
@@ -583,7 +617,7 @@ const styles = StyleSheet.create({
   },
 
   addButtonText: {
-    color: '#fff',
+    color: '#222',
     fontWeight: 'bold',
     fontSize: 13
   },
@@ -591,7 +625,7 @@ const styles = StyleSheet.create({
   price: {
     fontSize: 20,
     fontWeight: 'bold',
-    color: '#FF7A00'
+    color: '#8A4300'
   },
 
   center: {
@@ -618,7 +652,7 @@ const styles = StyleSheet.create({
   },
 
   retryText: {
-    color: '#fff',
+    color: '#222',
     fontWeight: 'bold'
   },
 

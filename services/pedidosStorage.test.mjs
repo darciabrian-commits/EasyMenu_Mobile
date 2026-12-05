@@ -59,6 +59,12 @@ const storageSourceForTest = storageSource
 const { pedidosStorage } = await import(
   `data:text/javascript;base64,${Buffer.from(storageSourceForTest).toString('base64')}`
 );
+const navigationSource = await readFile(
+  new URL('./clientNavigation.js', import.meta.url),
+  'utf8'
+);
+const navigationUrl = `data:text/javascript;base64,${Buffer.from(navigationSource).toString('base64')}`;
+const { resolverNavegacionAtras } = await import(navigationUrl);
 
 test.beforeEach(() => {
   valores.clear();
@@ -245,6 +251,31 @@ test('reopening recovers an ambiguous order attempt from storage unchanged', asy
     intento: intentoGuardado,
     pedido: null
   });
+  assert.deepEqual(
+    await pedidosStorage.obtenerIntentoPedidoPendiente(),
+    intentoGuardado
+  );
+});
+
+test('returning from an ambiguous confirmation keeps its stored idempotent attempt', async () => {
+  const intentoGuardado = {
+    estado: 'RESULTADO_DESCONOCIDO',
+    codigoCorto: '',
+    idempotencyKey: '123e4567-e89b-42d3-a456-426614174000',
+    payload: {
+      clienteOMesa: 'Mesa 4',
+      items: [{ productoId: 7, cantidad: 2, notas: '' }]
+    }
+  };
+  await pedidosStorage.guardarIntentoPedidoPendiente(intentoGuardado);
+
+  const navegacion = resolverNavegacionAtras(
+    'confirmarPedido',
+    ['clienteMenu'],
+    false
+  );
+
+  assert.equal(navegacion.destino, 'clienteMenu');
   assert.deepEqual(
     await pedidosStorage.obtenerIntentoPedidoPendiente(),
     intentoGuardado

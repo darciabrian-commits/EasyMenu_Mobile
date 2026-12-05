@@ -7,7 +7,11 @@ import {
   TouchableOpacity,
   TextInput,
   ActivityIndicator,
-  Alert
+  Alert,
+  Keyboard,
+  KeyboardAvoidingView,
+  Platform,
+  StatusBar
 } from 'react-native';
 
 import { apiService } from '../services/api';
@@ -28,6 +32,7 @@ export default function ConfirmarPedidoScreen({
   onPrepararReintento,
   onResultadoPedidoDesconocido,
   onPedidoRechazado,
+  onPedidoEnviandoChange,
   intentoPendiente = null
 }) {
   const [clienteOMesa, setClienteOMesa] = useState('');
@@ -136,6 +141,7 @@ export default function ConfirmarPedidoScreen({
     }
 
     setEnviando(true);
+    onPedidoEnviandoChange?.(true);
     let solicitudEnviada = false;
     try {
       const intento = reintento
@@ -206,6 +212,7 @@ export default function ConfirmarPedidoScreen({
     } finally {
       pedidoEnCurso.current = false;
       setEnviando(false);
+      onPedidoEnviandoChange?.(false);
     }
   };
 
@@ -236,12 +243,18 @@ export default function ConfirmarPedidoScreen({
   );
 
   return (
+    <KeyboardAvoidingView
+      style={styles.keyboardAvoiding}
+      behavior={Platform.OS === 'android' ? 'height' : 'padding'}
+    >
     <View style={styles.container}>
       <View style={styles.header}>
         <TouchableOpacity
           style={styles.backButton}
           onPress={onBack}
           disabled={enviando}
+          accessibilityRole="button"
+          accessibilityLabel="Volver al carrito"
         >
           <Text style={styles.backText}>
             ←
@@ -274,6 +287,9 @@ export default function ConfirmarPedidoScreen({
         }
         onChangeText={setClienteOMesa}
         editable={!enviando && !intentoPendiente}
+        returnKeyType="done"
+        onSubmitEditing={Keyboard.dismiss}
+        accessibilityLabel="Nombre o número de mesa"
       />
 
       <Text style={styles.sectionTitle}>
@@ -348,10 +364,16 @@ export default function ConfirmarPedidoScreen({
             (resultadoIndeterminado && !intentoPendiente) ||
             (Boolean(intentoPendiente) && !puedeReintentar)
           }
+          accessibilityRole="button"
+          accessibilityLabel={
+            intentoPendiente
+              ? 'Reintentar el mismo pedido'
+              : 'Confirmar pedido'
+          }
         >
           {enviando ? (
             <ActivityIndicator
-              color="#fff"
+              color="#222"
             />
           ) : (
             <Text style={styles.confirmText}>
@@ -363,14 +385,23 @@ export default function ConfirmarPedidoScreen({
         </TouchableOpacity>
       </View>
     </View>
+    </KeyboardAvoidingView>
   );
 }
 
+const topInset = Platform.OS === 'android'
+  ? (StatusBar.currentHeight || 24)
+  : 16;
+
 const styles = StyleSheet.create({
+  keyboardAvoiding: {
+    flex: 1
+  },
+
   container: {
     flex: 1,
     backgroundColor: '#FFF7F0',
-    paddingTop: 55,
+    paddingTop: topInset + 12,
     paddingHorizontal: 20
   },
 
@@ -477,7 +508,7 @@ const styles = StyleSheet.create({
   },
 
   itemSubtotal: {
-    color: '#FF7A00',
+    color: '#8A4300',
     fontSize: 18,
     fontWeight: 'bold'
   },
@@ -508,7 +539,7 @@ const styles = StyleSheet.create({
   total: {
     fontSize: 22,
     fontWeight: 'bold',
-    color: '#FF7A00'
+    color: '#8A4300'
   },
 
   confirmButton: {
@@ -523,7 +554,7 @@ const styles = StyleSheet.create({
   },
 
   confirmText: {
-    color: '#fff',
+    color: '#222',
     fontSize: 16,
     fontWeight: 'bold'
   }

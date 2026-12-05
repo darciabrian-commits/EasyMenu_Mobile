@@ -4,7 +4,9 @@ import {
   Text,
   StyleSheet,
   FlatList,
-  TouchableOpacity
+  TouchableOpacity,
+  Platform,
+  StatusBar
 } from 'react-native';
 import {
   precioValido,
@@ -15,7 +17,8 @@ export default function CarritoScreen({
   carrito,
   setCarrito,
   onBack,
-  onContinuar
+  onContinuar,
+  onExplorarMenu
 }) {
   const cambiarCantidad = (id, cambio) => {
     setCarrito(actual =>
@@ -66,6 +69,10 @@ export default function CarritoScreen({
     if (!item || typeof item !== 'object') {
       return null;
     }
+    const nombreProducto =
+      typeof item.nombre === 'string' && item.nombre.trim()
+        ? item.nombre
+        : 'producto';
 
     return (
       <View style={styles.card}>
@@ -84,6 +91,8 @@ export default function CarritoScreen({
 
           <TouchableOpacity
             onPress={() => eliminarProducto(item.id)}
+            accessibilityRole="button"
+            accessibilityLabel={`Eliminar ${nombreProducto} del carrito`}
           >
             <Text style={styles.eliminar}>
               Eliminar
@@ -97,6 +106,8 @@ export default function CarritoScreen({
             onPress={() =>
               cambiarCantidad(item.id, -1)
             }
+            accessibilityRole="button"
+            accessibilityLabel={`Disminuir cantidad de ${nombreProducto}`}
           >
             <Text style={styles.cantidadBtnText}>
               −
@@ -112,6 +123,8 @@ export default function CarritoScreen({
             onPress={() =>
               cambiarCantidad(item.id, 1)
             }
+            accessibilityRole="button"
+            accessibilityLabel={`Aumentar cantidad de ${nombreProducto}`}
           >
             <Text style={styles.cantidadBtnText}>
               +
@@ -128,6 +141,8 @@ export default function CarritoScreen({
         <TouchableOpacity
           style={styles.backButton}
           onPress={onBack}
+          accessibilityRole="button"
+          accessibilityLabel="Volver al menú"
         >
           <Text style={styles.backText}>
             ←
@@ -158,6 +173,16 @@ export default function CarritoScreen({
           <Text style={styles.emptyText}>
             Agrega productos desde el menú.
           </Text>
+
+          <TouchableOpacity
+            style={styles.exploreButton}
+            onPress={onExplorarMenu}
+            accessibilityRole="button"
+          >
+            <Text style={styles.exploreButtonText}>
+              Explorar menú
+            </Text>
+          </TouchableOpacity>
         </View>
       ) : (
         <>
@@ -194,6 +219,7 @@ export default function CarritoScreen({
               style={styles.continuarButton}
               onPress={onContinuar}
               disabled={Boolean(errorCarrito)}
+              accessibilityRole="button"
             >
               <Text style={styles.continuarText}>
                 Continuar pedido
@@ -210,7 +236,9 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: '#FFF7F0',
-    paddingTop: 55,
+    paddingTop: (Platform.OS === 'android'
+      ? (StatusBar.currentHeight || 24)
+      : 16) + 12,
     paddingHorizontal: 20
   },
 
@@ -274,7 +302,7 @@ const styles = StyleSheet.create({
   },
 
   precio: {
-    color: '#FF7A00',
+    color: '#8A4300',
     fontWeight: 'bold',
     marginBottom: 7
   },
@@ -290,8 +318,8 @@ const styles = StyleSheet.create({
   },
 
   cantidadBtn: {
-    width: 38,
-    height: 38,
+    width: 48,
+    height: 48,
     borderRadius: 12,
     backgroundColor: '#FF7A00',
     justifyContent: 'center',
@@ -299,7 +327,7 @@ const styles = StyleSheet.create({
   },
 
   cantidadBtnText: {
-    color: '#fff',
+    color: '#222',
     fontSize: 23,
     fontWeight: 'bold'
   },
@@ -337,7 +365,7 @@ const styles = StyleSheet.create({
   total: {
     fontSize: 22,
     fontWeight: 'bold',
-    color: '#FF7A00'
+    color: '#8A4300'
   },
 
   continuarButton: {
@@ -354,7 +382,7 @@ const styles = StyleSheet.create({
   },
 
   continuarText: {
-    color: '#fff',
+    color: '#222',
     fontSize: 16,
     fontWeight: 'bold'
   },
@@ -380,5 +408,20 @@ const styles = StyleSheet.create({
 
   emptyText: {
     color: '#777'
+  },
+
+  exploreButton: {
+    backgroundColor: '#FF7A00',
+    borderRadius: 12,
+    marginTop: 20,
+    minHeight: 48,
+    justifyContent: 'center',
+    paddingHorizontal: 20
+  },
+
+  exploreButtonText: {
+    color: '#222',
+    fontSize: 15,
+    fontWeight: 'bold'
   }
 });
